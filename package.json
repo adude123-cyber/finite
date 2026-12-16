@@ -1,0 +1,13 @@
+{
+  "name": "finite",
+  "version": "1.0.0",
+  "description": "Photo sharing with friends, designed to end.",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js",
+    "seed": "node scripts/seed.js"
+  }
+}

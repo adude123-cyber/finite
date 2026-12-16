@@ -1,0 +1,117 @@
+// Seeds a demo Finite: you + four friends, delivered posts, a Memory, a birthday,
+// a circle with a shared album, and a saved link. Run: npm run seed && npm start
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { createApp } from '../src/api.js';
+import * as R from '../src/rules.js';
+
+const dataDir = path.resolve(process.env.DATA_DIR || './data');
+if (fs.existsSync(path.join(dataDir, 'finite.db'))) {
+  console.error(`${dataDir} already has data. Remove it first (rm -rf ${dataDir}) to reseed.`);
+  process.exit(1);
+}
+const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const PASSWORD = 'finite-demo-pass';
+
+// Photos: macOS ships wallpaper thumbnails; convert a few to JPEG at seed time (not committed).
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'finite-seed-'));
+const thumbs = '/System/Library/Desktop Pictures/.thumbnails';
+const names = ['Big Sur Coastline', 'Catalina Sunset', 'Big Sur Road', 'Catalina Clouds', 'Big Sur Waters Edge', 'Catalina Rock', 'Big Sur Mountains', 'Catalina Shoreline', 'Big Sur Shore Rocks', 'Catalina Evening', 'Big Sur Horizon', 'Catalina Coast'];
+const photos = [];
+for (const n of names) {
+  const src = path.join(thumbs, `${n}.heic`);
+  if (!fs.existsSync(src)) continue;
+  const out = path.join(tmp, `${n}.jpg`);
+  execFileSync('sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '85', '--resampleWidth', '1080', src, '--out', out], { stdio: 'ignore' });
+  photos.push(fs.readFileSync(out));
+}
+if (!photos.length) { console.error('No sample images found (this seed script uses macOS wallpapers).'); process.exit(1); }
+let pi = 0;
+const nextPhoto = () => photos[pi++ % photos.length];
+
+let clock = Date.now();
+const app = createApp({ dataDir, now: () => new Date(clock), log: () => {} });
+const server = http.createServer((q, r) => app.handle(q, r));
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const base = `http://127.0.0.1:${server.address().port}`;
+
+function client() {
+  let cookie = '';
+  return async (method, p, body, raw) => {
+    const headers = { 'x-finite': '1', cookie };
+    let payload;
+    if (raw) { headers['content-type'] = 'image/jpeg'; payload = raw; }
+    else if (body) { headers['content-type'] = 'application/json'; payload = JSON.stringify(body); }
+    const res = await fetch(base + p, { method, headers, body: payload });
+    const sc = res.headers.get('set-cookie'); if (sc) cookie = sc.split(';')[0];
+    const j = await res.json();
+    if (!res.ok) throw new Error(`${method} ${p}: ${j.error}`);
+    return j;
+  };
+}
+const at = (hoursAgo) => { clock = Date.now() - hoursAgo * 3600_000; };
+async function post(c, caption, n = 1, extra = {}) {
+  const ups = [];
+  for (let i = 0; i < n; i++) ups.push({ uploadId: (await c('POST', '/api/uploads', null, nextPhoto())).id, alt: '' });
+  return c('POST', '/api/posts', { caption, photos: ups, ...extra });
+}
+
+const you = client();
+await you('POST', '/api/signup', { username: 'you', displayName: 'You', password: PASSWORD, tz });
+await you('PATCH', '/api/me', { bio: 'Trying the slow internet.' });
+const people = [
+  ['maya', 'Maya Okafor', 'Ceramics, tea, long walks.'],
+  ['sam', 'Sam Lindqvist', 'Mostly soup photos.'],
+  ['jo', 'Jo Alvarez', 'Trail runner. Bad at sitting still.'],
+  ['lee', 'Lee Park', 'Film camera, patient.'],
+];
+const c = {};
+for (const [u, name, bio] of people) {
+  const inv = await you('POST', '/api/invites');
+  c[u] = client();
+  await c[u]('POST', '/api/signup', { invite: inv.code, username: u, displayName: name, password: PASSWORD, tz });
+  await c[u]('PATCH', '/api/me', { bio });
+}
+// Avatars
+for (const u of ['you', 'maya', 'sam', 'jo', 'lee']) {
+  const cl = u === 'you' ? you : c[u];
+  const up = await cl('POST', '/api/uploads', null, nextPhoto());
+  await cl('PATCH', '/api/me', { avatarUploadId: up.id });
+}
+
+// Two days ago and yesterday (already delivered, inside the 3-day window).
+at(50); await post(c.jo, 'Ridge loop before the rain. 14 km, zero notifications.', 2);
+at(30); await post(c.lee, 'Finished a roll. This one was worth the wait.', 1, { location: 'Point Reyes' });
+at(28); await post(c.maya, 'New glaze test. The blue one cracked; I love it anyway.', 3);
+at(27); await post(c.sam, 'Soup number 41. Leek and potato.', 1);
+// Today, before the latest delivery (or still waiting, depending on the time you run this).
+at(0.2); await post(c.jo, 'Posted just now. Friends see this at the next delivery.', 1);
+
+// You: a circle with a shared album, an imported post from years ago today (a Memory), today's post.
+const friends = await you('GET', '/api/friends');
+const ids = Object.fromEntries(friends.map((f) => [f.username, f.id]));
+const fam = await you('POST', '/api/circles', { name: 'Close friends', memberIds: [ids.maya, ids.sam], albumTitle: 'Summer at the lake' });
+at(40); 
+for (const [who, cap] of [['maya', 'Dock at 7am'], ['sam', 'Someone forgot the paddles']]) {
+  const up = await c[who]('POST', '/api/uploads', null, nextPhoto());
+  await c[who]('POST', '/api/posts', { albumCircleId: fam.id, caption: cap, photos: [{ uploadId: up.id }] });
+}
+clock = Date.now();
+const loc = R.local(new Date(), tz);
+for (const yearsAgo of [3, 6]) {
+  const up = await you('POST', '/api/uploads', null, nextPhoto());
+  const takenAt = R.zoned(`${loc.y - yearsAgo}-${String(loc.m).padStart(2, '0')}-${String(loc.d).padStart(2, '0')}`, 12 * 60, tz).getTime();
+  await you('POST', '/api/import/post', { caption: `Imported from Instagram, ${yearsAgo} years ago today.`, takenAt, photos: [{ uploadId: up.id }] });
+}
+await c.maya('PATCH', '/api/me', { birthday: loc.md });
+await you('POST', '/api/outside/save', { url: 'https://en.wikipedia.org/wiki/Slow_movement_(culture)', title: 'The Slow Movement (Wikipedia)' });
+
+server.close(); app.close();
+fs.rmSync(tmp, { recursive: true, force: true });
+console.log(`Seeded ${dataDir}
+  Log in as:  you / ${PASSWORD}   (friends: maya, sam, jo, lee, same password)
+  Today is Maya's birthday, and you have two Memories from this date.
+  Start:      npm start   →  http://localhost:8787`);

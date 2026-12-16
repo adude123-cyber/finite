@@ -1,0 +1,200 @@
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+
+export function open(dataDir) {
+  fs.mkdirSync(path.join(dataDir, 'photos'), { recursive: true });
+  const db = new DatabaseSync(path.join(dataDir, 'finite.db'));
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+    PRAGMA busy_timeout = 3000;
+
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY,
+      username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      display_name TEXT NOT NULL,
+      bio TEXT NOT NULL DEFAULT '',
+      pass_hash TEXT NOT NULL,
+      recovery_hash TEXT NOT NULL,
+      tz TEXT NOT NULL DEFAULT 'UTC',
+      avatar_photo TEXT,
+      birthday TEXT,               -- 'MM-DD' or NULL
+      is_admin INTEGER NOT NULL DEFAULT 0,
+      settings TEXT NOT NULL DEFAULT '{}',
+      pending TEXT NOT NULL DEFAULT '{}',
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS invites (
+      code TEXT PRIMARY KEY,
+      inviter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      used_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      used_at INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS friendships (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      friend_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, friend_id)
+    );
+    CREATE TABLE IF NOT EXISTS circles (
+      id INTEGER PRIMARY KEY,
+      owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      album_title TEXT,            -- non-NULL when the circle has a shared album
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS circle_members (
+      circle_id INTEGER NOT NULL REFERENCES circles(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      PRIMARY KEY (circle_id, user_id)
+    );
+    CREATE TABLE IF NOT EXISTS posts (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      caption TEXT NOT NULL DEFAULT '',
+      location TEXT NOT NULL DEFAULT '',
+      circle_id INTEGER REFERENCES circles(id) ON DELETE CASCADE,  -- NULL = all friends
+      album_circle_id INTEGER REFERENCES circles(id) ON DELETE CASCADE, -- set for shared-album items
+      imported INTEGER NOT NULL DEFAULT 0,
+      taken_at INTEGER,            -- original date for imports
+      local_day TEXT NOT NULL,     -- poster's local day, for one-post-a-day
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS posts_user ON posts(user_id, created_at);
+    CREATE INDEX IF NOT EXISTS posts_created ON posts(created_at);
+    CREATE TABLE IF NOT EXISTS photos (
+      id TEXT PRIMARY KEY,         -- random, unguessable
+      owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      post_id INTEGER REFERENCES posts(id) ON DELETE CASCADE,
+      idx INTEGER NOT NULL DEFAULT 0,
+      alt TEXT NOT NULL DEFAULT '',
+      width INTEGER NOT NULL,
+      height INTEGER NOT NULL,
+      bytes INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS photos_post ON photos(post_id, idx);
+    CREATE TABLE IF NOT EXISTS likes (
+      post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (post_id, user_id)
+    );
+    CREATE TABLE IF NOT EXISTS views (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+      day TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, post_id)
+    );
+    CREATE INDEX IF NOT EXISTS views_day ON views(user_id, day);
+    CREATE TABLE IF NOT EXISTS cards_seen (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      ref TEXT NOT NULL,
+      day TEXT NOT NULL,
+      PRIMARY KEY (user_id, kind, ref, day)
+    );
+    CREATE TABLE IF NOT EXISTS presence (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      day TEXT NOT NULL,
+      area TEXT NOT NULL,          -- 'app' | 'outside'
+      seconds INTEGER NOT NULL DEFAULT 0,
+      last_ping INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (user_id, day, area)
+    );
+    CREATE TABLE IF NOT EXISTS devices (
+      id TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      kind TEXT NOT NULL,          -- 'mac' (Longform) | 'share' (phone share shortcut)
+      token_hash TEXT NOT NULL UNIQUE,
+      created_at INTEGER NOT NULL,
+      last_seen INTEGER,
+      health TEXT
+    );
+    CREATE TABLE IF NOT EXISTS pair_codes (
+      code_hash TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires_at INTEGER NOT NULL,
+      used INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS mac_days (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      date TEXT NOT NULL,
+      reaches INTEGER NOT NULL,
+      interval_sec INTEGER,
+      top_target TEXT,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, date)
+    );
+    CREATE TABLE IF NOT EXISTS resets (
+      token_hash TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires_at INTEGER NOT NULL,
+      used INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS sources (
+      id INTEGER PRIMARY KEY,
+      feed_url TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL,
+      site_url TEXT,
+      last_fetch INTEGER,
+      last_error TEXT
+    );
+    CREATE TABLE IF NOT EXISTS user_sources (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+      added_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, source_id)
+    );
+    CREATE TABLE IF NOT EXISTS source_items (
+      id INTEGER PRIMARY KEY,
+      source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+      guid TEXT NOT NULL,
+      title TEXT NOT NULL,
+      link TEXT,
+      summary TEXT NOT NULL DEFAULT '',
+      published_at INTEGER,
+      fetched_at INTEGER NOT NULL,
+      UNIQUE (source_id, guid)
+    );
+    CREATE INDEX IF NOT EXISTS items_fetched ON source_items(source_id, fetched_at);
+    CREATE TABLE IF NOT EXISTS item_seen (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      item_id INTEGER NOT NULL REFERENCES source_items(id) ON DELETE CASCADE,
+      PRIMARY KEY (user_id, item_id)
+    );
+    CREATE TABLE IF NOT EXISTS saved_links (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      url TEXT NOT NULL,
+      title TEXT NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      saved_at INTEGER NOT NULL,
+      read_at INTEGER
+    );
+  `);
+  return db;
+}
+
+/** Run fn inside a transaction. */
+export function tx(db, fn) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const r = fn();
+    db.exec('COMMIT');
+    return r;
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}

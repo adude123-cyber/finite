@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title type="text">Field Notes</title>
+  <link rel="alternate" href="https://notes.example/"/>
+  <link rel="self" href="https://notes.example/atom.xml"/>
+  <entry>
+    <title>On slowness</title>
+    <link rel="alternate" type="text/html" href="https://notes.example/slowness"/>
+    <id>tag:notes.example,2026:1</id>
+    <published>2026-12-12T08:00:00Z</published>
+    <summary type="html">Walking &lt;em&gt;without&lt;/em&gt; a destination.</summary>
+  </entry>
+</feed>

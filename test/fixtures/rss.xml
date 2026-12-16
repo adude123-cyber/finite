@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel>
+  <title>Quiet Times &amp; Co</title>
+  <link>https://quiet.example/</link>
+  <item>
+    <title><![CDATA[Rivers <b>return</b> to the city]]></title>
+    <link>https://quiet.example/rivers</link>
+    <guid isPermaLink="false">post-1</guid>
+    <pubDate>Mon, 14 Dec 2026 09:30:00 GMT</pubDate>
+    <description>&lt;p&gt;Engineers &lt;script&gt;alert(1)&lt;/script&gt;uncovered a buried stream &amp;amp; parks followed.&lt;/p&gt;</description>
+  </item>
+  <item>
+    <title>Second &#8212; story</title>
+    <link>/relative/path</link>
+    <dc:date>2026-12-13T10:00:00Z</dc:date>
+    <content:encoded><![CDATA[<p>Full <img src=x onerror=alert(1)> content.</p>]]></content:encoded>
+  </item>
+</channel>
+</rss>

@@ -1,0 +1,970 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { open, tx } from './db.js';
+import * as R from './rules.js';
+import * as A from './auth.js';
+import * as F from './feeds.js';
+
+const DAY = 86400_000;
+const SESSION_DAYS = 90;
+const MAX_PHOTOS = 10;
+const MAX_SOURCES = 12;
+const PER_SOURCE = 5;
+
+class HttpError extends Error {
+  constructor(status, message, extra = {}) { super(message); this.status = status; this.extra = extra; }
+}
+const bad = (m, extra) => new HttpError(400, m, extra);
+
+// ---------- JPEG handling (server-side guarantee that no EXIF/GPS is stored) ----------
+
+export function inspectJpeg(buf) {
+  if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) throw bad('Photos must be JPEG.');
+  const keep = [buf.subarray(0, 2)];
+  let i = 2, width = 0, height = 0;
+  while (i + 4 <= buf.length) {
+    if (buf[i] !== 0xff) throw bad('That photo looks damaged.');
+    const marker = buf[i + 1];
+    if (marker === 0xd9) { keep.push(buf.subarray(i)); break; }
+    if (marker === 0xda) { keep.push(buf.subarray(i)); break; } // start of scan: rest is image data
+    if (marker >= 0xd0 && marker <= 0xd7 || marker === 0x01) { keep.push(buf.subarray(i, i + 2)); i += 2; continue; }
+    const len = buf.readUInt16BE(i + 2);
+    if (len < 2 || i + 2 + len > buf.length) throw bad('That photo looks damaged.');
+    const seg = buf.subarray(i, i + 2 + len);
+    if ([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf].includes(marker)) {
+      height = buf.readUInt16BE(i + 5); width = buf.readUInt16BE(i + 7);
+    }
+    // Drop APP1 (EXIF/XMP incl. GPS), APP13 (IPTC) and comments; keep JFIF, ICC, Adobe.
+    if (!(marker === 0xe1 || marker === 0xed || marker === 0xfe)) keep.push(seg);
+    i += 2 + len;
+  }
+  if (!width || !height) throw bad('That photo looks damaged.');
+  return { clean: Buffer.concat(keep), width, height };
+}
+
+// ---------- app ----------
+
+export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch = false, log = console.log } = {}) {
+  const db = open(dataDir);
+  const photoDir = path.join(dataDir, 'photos');
+  const publicDir = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'public');
+  const limiter = new A.RateLimiter();
+  const stmts = new Map();
+  const q = (sql) => { let s = stmts.get(sql); if (!s) { s = db.prepare(sql); stmts.set(sql, s); } return s; };
+  const ms = () => now().getTime();
+  const fetcher = (u, o) => F.safeFetch(u, { ...o, allowPrivate: allowPrivateFetch });
+
+  // ---------- users & settings ----------
+
+  function settingsOf(u) {
+    const { settings, pending } = R.effectiveSettings(JSON.parse(u.settings), JSON.parse(u.pending), now(), u.tz);
+    const storedPending = JSON.parse(u.pending);
+    if (Object.keys(pending).length !== Object.keys(storedPending).length) {
+      const stored = { ...JSON.parse(u.settings) };
+      for (const k of Object.keys(storedPending)) if (!pending[k]) stored[k] = storedPending[k].value;
+      q('UPDATE users SET settings = ?, pending = ? WHERE id = ?').run(JSON.stringify(stored), JSON.stringify(pending), u.id);
+      u.settings = JSON.stringify(stored); u.pending = JSON.stringify(pending);
+    }
+    return { settings, pending };
+  }
+
+  const userById = (id) => q('SELECT * FROM users WHERE id = ?').get(id);
+  const isFriend = (a, b) => a === b || !!q('SELECT 1 FROM friendships WHERE user_id = ? AND friend_id = ?').get(a, b);
+  const inCircle = (circleId, uid) => !!q('SELECT 1 FROM circles c WHERE c.id = ? AND (c.owner_id = ? OR EXISTS (SELECT 1 FROM circle_members m WHERE m.circle_id = c.id AND m.user_id = ?))').get(circleId, uid, uid);
+
+  function canSee(uid, p) {
+    if (!p) return false;
+    if (p.user_id === uid) return true;
+    if (p.album_circle_id) return inCircle(p.album_circle_id, uid);
+    if (!isFriend(uid, p.user_id)) return false;
+    if (p.circle_id) return !!q('SELECT 1 FROM circle_members WHERE circle_id = ? AND user_id = ?').get(p.circle_id, uid);
+    return true;
+  }
+
+  const VISIBLE_SQL = `(
+    (p.album_circle_id IS NULL AND EXISTS (SELECT 1 FROM friendships f WHERE f.user_id = $me AND f.friend_id = p.user_id)
+      AND (p.circle_id IS NULL OR EXISTS (SELECT 1 FROM circle_members cm WHERE cm.circle_id = p.circle_id AND cm.user_id = $me)))
+    OR (p.album_circle_id IS NOT NULL AND (
+      EXISTS (SELECT 1 FROM circle_members cm WHERE cm.circle_id = p.album_circle_id AND cm.user_id = $me)
+      OR EXISTS (SELECT 1 FROM circles c WHERE c.id = p.album_circle_id AND c.owner_id = $me)))
+  )`;
+
+  function userDTO(u, viewerId) {
+    return {
+      id: u.id, username: u.username, displayName: u.display_name, bio: u.bio,
+      avatar: u.avatar_photo ? `/photos/${u.avatar_photo}` : null,
+      birthday: viewerId && (viewerId === u.id || isFriend(viewerId, u.id)) ? u.birthday : undefined,
+    };
+  }
+
+  function postDTO(p, viewerId) {
+    const author = userById(p.user_id);
+    const photos = q('SELECT id, width, height, alt FROM photos WHERE post_id = ? ORDER BY idx').all(p.id)
+      .map((ph) => ({ id: ph.id, url: `/photos/${ph.id}`, width: ph.width, height: ph.height, alt: ph.alt }));
+    const dto = {
+      id: p.id, author: userDTO(author, viewerId), caption: p.caption, location: p.location, photos,
+      createdAt: p.created_at, takenAt: p.taken_at, imported: !!p.imported,
+      likedByMe: !!q('SELECT 1 FROM likes WHERE post_id = ? AND user_id = ?').get(p.id, viewerId),
+      mine: p.user_id === viewerId,
+    };
+    if (p.album_circle_id) dto.album = q('SELECT album_title FROM circles WHERE id = ?').get(p.album_circle_id)?.album_title;
+    if (p.user_id === viewerId) {
+      // Only the poster sees who liked, never a count shown to anyone else.
+      dto.likers = q('SELECT u.username, u.display_name AS displayName FROM likes l JOIN users u ON u.id = l.user_id WHERE l.post_id = ? ORDER BY l.created_at').all(p.id);
+      if (p.circle_id) dto.circle = q('SELECT name FROM circles WHERE id = ?').get(p.circle_id)?.name;
+    }
+    return dto;
+  }
+
+  // ---------- daily counters ----------
+
+  const today = (u) => R.today(now(), u.tz);
+  const viewsToday = (u) => q('SELECT COUNT(*) AS n FROM views WHERE user_id = ? AND day = ?').get(u.id, today(u)).n
+    + q("SELECT COUNT(*) AS n FROM cards_seen WHERE user_id = ? AND day = ? AND kind = 'memory'").get(u.id, today(u)).n;
+  const presence = (u, area) => q('SELECT seconds FROM presence WHERE user_id = ? AND day = ? AND area = ?').get(u.id, today(u), area)?.seconds ?? 0;
+
+  function recordView(u, postId, limit) {
+    if (q('SELECT 1 FROM views WHERE user_id = ? AND post_id = ?').get(u.id, postId)) return { counted: false };
+    if (viewsToday(u) >= limit) throw new HttpError(429, "That's today. See you tomorrow.", { state: 'limit' });
+    q('INSERT INTO views (user_id, post_id, day, created_at) VALUES (?, ?, ?, ?)').run(u.id, postId, today(u), ms());
+    return { counted: true };
+  }
+
+  // ---------- the feed ----------
+
+  function unseenDelivered(u, s, limit = 1000) {
+    const t = ms();
+    const ld = R.lastDelivery(now(), u.tz, s.deliveries).getTime();
+    return q(`SELECT p.* FROM posts p
+      WHERE p.imported = 0 AND p.user_id != $me AND p.created_at <= $ld AND p.created_at >= $since
+        AND NOT EXISTS (SELECT 1 FROM views v WHERE v.user_id = $me AND v.post_id = p.id)
+        AND ${VISIBLE_SQL}
+      ORDER BY p.created_at ASC LIMIT $lim`).all({ me: u.id, ld, since: t - R.FEED_WINDOW_MS, lim: limit });
+  }
+
+  function feed(u) {
+    const { settings: s } = settingsOf(u);
+    const n = now();
+    const nd = R.nextDelivery(n, u.tz, s.deliveries);
+    const base = {
+      limit: s.dailyLimit, used: viewsToday(u), nextDelivery: nd?.toISOString(),
+      lastDelivery: R.lastDelivery(n, u.tz, s.deliveries).toISOString(),
+      timeToday: presence(u, 'app'), macReaches: q('SELECT reaches FROM mac_days WHERE user_id = ? AND date = ?').get(u.id, today(u))?.reaches ?? null,
+    };
+    if (R.isBedtime(n, u.tz, s.bedtime)) return { ...base, state: 'bedtime', until: R.bedtimeEnds(n, u.tz, s.bedtime).toISOString(), items: [] };
+    const remaining = Math.max(0, s.dailyLimit - base.used);
+    const items = [];
+    const day = today(u);
+    const md = R.local(n, u.tz).md;
+
+    // Birthdays open the delivery (free: a nudge toward a real conversation).
+    for (const f of q('SELECT u.* FROM friendships fr JOIN users u ON u.id = fr.friend_id WHERE fr.user_id = ? AND u.birthday = ?').all(u.id, md)) {
+      if (!q("SELECT 1 FROM cards_seen WHERE user_id = ? AND kind = 'birthday' AND ref = ? AND day = ?").get(u.id, String(f.id), day)) {
+        items.push({ kind: 'birthday', ref: String(f.id), user: userDTO(f, u.id) });
+      }
+    }
+    if (remaining === 0) return { ...base, state: 'limit', items };
+
+    const posts = unseenDelivered(u, s, remaining);
+    for (const p of posts) items.push({ kind: 'post', post: postDTO(p, u.id) });
+    let left = remaining - posts.length;
+
+    // Sunday Recap: after the last delivery on Sunday, up to 9 older posts you missed.
+    const loc = R.local(n, u.tz);
+    if (left > 0 && loc.weekday === 0 && loc.minutes >= Math.max(...s.deliveries)) {
+      const recap = q(`SELECT p.* FROM posts p
+        WHERE p.imported = 0 AND p.user_id != $me AND p.created_at < $from AND p.created_at >= $weekAgo
+          AND NOT EXISTS (SELECT 1 FROM views v WHERE v.user_id = $me AND v.post_id = p.id)
+          AND ${VISIBLE_SQL}
+        ORDER BY p.created_at DESC LIMIT $lim`).all({ me: u.id, from: ms() - R.FEED_WINDOW_MS, weekAgo: ms() - 7 * DAY, lim: Math.min(9, left) });
+      for (const p of recap) items.push({ kind: 'recap', post: postDTO(p, u.id) });
+      left -= recap.length;
+    }
+
+    // One Memory at the end, at most once a day.
+    if (left > 0 && !q("SELECT 1 FROM cards_seen WHERE user_id = ? AND kind = 'memory' AND day = ?").get(u.id, day)) {
+      const mine = q('SELECT * FROM posts WHERE user_id = ? AND album_circle_id IS NULL ORDER BY COALESCE(taken_at, created_at) DESC').all(u.id);
+      const thisYear = loc.y;
+      const mem = mine.find((p) => {
+        const l = R.local(new Date(p.taken_at ?? p.created_at), u.tz);
+        return l.md === md && l.y < thisYear;
+      });
+      if (mem) items.push({ kind: 'memory', ref: String(mem.id), yearsAgo: thisYear - R.local(new Date(mem.taken_at ?? mem.created_at), u.tz).y, post: postDTO(mem, u.id) });
+    }
+    return { ...base, state: items.some((i) => i.kind !== 'birthday') ? 'ok' : 'caughtup', remaining, items };
+  }
+
+  // ---------- Outside ----------
+
+  function outside(u) {
+    const { settings: s } = settingsOf(u);
+    const n = now();
+    const used = presence(u, 'outside');
+    const base = { limitSec: s.outsideMinutes * 60, usedSec: used, nextDelivery: R.nextDelivery(n, u.tz, s.deliveries)?.toISOString() };
+    if (R.isBedtime(n, u.tz, s.bedtime)) return { ...base, state: 'bedtime' };
+    if (s.outsideMinutes === 0) return { ...base, state: 'off' };
+    const friendsLeft = viewsToday(u) < s.dailyLimit ? unseenDelivered(u, s, 50).length : 0;
+    if (friendsLeft > 0) return { ...base, state: 'friends-first', friendsLeft };
+    if (used >= s.outsideMinutes * 60) return { ...base, state: 'timeup' };
+    const ld = R.lastDelivery(n, u.tz, s.deliveries).getTime();
+    const sources = q('SELECT s.* FROM user_sources us JOIN sources s ON s.id = us.source_id WHERE us.user_id = ? ORDER BY s.title').all(u.id);
+    const groups = sources.map((src) => ({
+      source: { id: src.id, title: src.title, siteUrl: src.site_url },
+      items: q(`SELECT i.id, i.title, i.link, i.summary, i.published_at AS publishedAt FROM source_items i
+        WHERE i.source_id = ? AND i.fetched_at <= ? AND COALESCE(i.published_at, i.fetched_at) >= ?
+          AND NOT EXISTS (SELECT 1 FROM item_seen s WHERE s.user_id = ? AND s.item_id = i.id)
+        ORDER BY COALESCE(i.published_at, i.fetched_at) DESC LIMIT ?`).all(src.id, ld, ms() - R.FEED_WINDOW_MS, u.id, PER_SOURCE),
+    })).filter((g) => g.items.length);
+    const saved = q('SELECT id, url, title, note, saved_at AS savedAt FROM saved_links WHERE user_id = ? AND read_at IS NULL ORDER BY saved_at DESC LIMIT 20').all(u.id);
+    return { ...base, state: groups.length || saved.length ? 'ok' : 'empty', groups, saved, sourceCount: sources.length };
+  }
+
+  async function refreshSource(src) {
+    try {
+      const r = await fetcher(src.feed_url);
+      const feed = F.parseFeed(r.body, r.url);
+      const ins = q('INSERT OR IGNORE INTO source_items (source_id, guid, title, link, summary, published_at, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      const t = ms();
+      for (const it of feed.items) ins.run(src.id, it.guid, it.title, it.link, it.summary, it.published, t);
+      q('UPDATE sources SET last_fetch = ?, last_error = NULL WHERE id = ?').run(t, src.id);
+    } catch (e) {
+      q('UPDATE sources SET last_fetch = ?, last_error = ? WHERE id = ?').run(ms(), String(e.message).slice(0, 200), src.id);
+    }
+  }
+
+  async function fetchAllSources() {
+    const all = q('SELECT s.* FROM sources s WHERE EXISTS (SELECT 1 FROM user_sources us WHERE us.source_id = s.id)').all();
+    for (const s of all) await refreshSource(s);
+    // Keep the table small: items older than 14 days are never shown.
+    q('DELETE FROM source_items WHERE fetched_at < ?').run(ms() - 14 * DAY);
+  }
+
+  // ---------- auth plumbing ----------
+
+  function sessionUser(req) {
+    const tok = A.parseCookies(req.headers.cookie).finite_session;
+    if (!tok) return null;
+    const s = q('SELECT * FROM sessions WHERE token_hash = ?').get(A.sha256(tok));
+    if (!s || s.expires_at < Date.now()) return null;
+    return userById(s.user_id);
+  }
+
+  function deviceFromBearer(req, kinds) {
+    const m = String(req.headers.authorization || '').match(/^Bearer\s+(.+)$/);
+    if (!m) return null;
+    const d = q('SELECT * FROM devices WHERE token_hash = ?').get(A.sha256(m[1].trim()));
+    if (!d || !kinds.includes(d.kind)) return null;
+    q('UPDATE devices SET last_seen = ? WHERE id = ?').run(ms(), d.id);
+    return d;
+  }
+
+  function startSession(res, req, userId) {
+    const tok = A.token();
+    q('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(A.sha256(tok), userId, Date.now() + SESSION_DAYS * DAY);
+    const secure = isHttps(req) ? '; Secure' : '';
+    res.setHeader('Set-Cookie', `finite_session=${tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}${secure}`);
+  }
+
+  const isHttps = (req) => req.socket.encrypted || String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
+  const origin = (req) => `${isHttps(req) ? 'https' : 'http'}://${req.headers['x-forwarded-host'] || req.headers.host}`;
+  const ip = (req) => String(req.headers['fly-client-ip'] || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+
+  function rate(req, key, max, windowMs) {
+    if (!limiter.allow(`${key}:${ip(req)}`, max, windowMs)) throw new HttpError(429, 'Too many tries. Take a breath and try again in a few minutes.');
+  }
+
+  // ---------- bodies ----------
+
+  async function readBody(req, max) {
+    const chunks = []; let size = 0;
+    for await (const c of req) {
+      size += c.length;
+      if (size > max) throw new HttpError(413, 'That is too large.');
+      chunks.push(c);
+    }
+    return Buffer.concat(chunks);
+  }
+  async function json(req) {
+    const b = await readBody(req, 256 * 1024);
+    if (!b.length) return {};
+    try { const v = JSON.parse(b.toString('utf8')); return v && typeof v === 'object' ? v : {}; }
+    catch { throw bad('Malformed request.'); }
+  }
+  const str = (v, max, name) => {
+    if (v === undefined || v === null) return '';
+    if (typeof v !== 'string') throw bad(`${name} must be text.`);
+    const t = v.trim();
+    if (t.length > max) throw bad(`${name} is too long (max ${max}).`);
+    return t;
+  };
+
+  // ---------- account ----------
+
+  const USERNAME = /^[a-z0-9_.]{2,24}$/i;
+
+  function validInvite(code) {
+    const inv = q('SELECT * FROM invites WHERE code = ?').get(String(code || '').toUpperCase());
+    if (!inv || inv.used_by || inv.expires_at < ms()) return null;
+    return inv;
+  }
+
+  function createPhotoFromUpload(ownerId, buf) {
+    const { clean, width, height } = inspectJpeg(buf);
+    const id = A.token(18);
+    fs.writeFileSync(path.join(photoDir, `${id}.jpg`), clean);
+    q('INSERT INTO photos (id, owner_id, width, height, bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, ownerId, width, height, clean.length, ms());
+    return { id, width, height };
+  }
+
+  function attachPhotos(u, postId, list) {
+    if (!Array.isArray(list) || list.length < 1) throw bad('Add at least one photo.');
+    if (list.length > MAX_PHOTOS) throw bad(`Up to ${MAX_PHOTOS} photos per post.`);
+    list.forEach((ph, i) => {
+      const row = q('SELECT * FROM photos WHERE id = ? AND owner_id = ? AND post_id IS NULL').get(String(ph.uploadId || ''), u.id);
+      if (!row) throw bad('A photo upload expired. Please add it again.');
+      q('UPDATE photos SET post_id = ?, idx = ?, alt = ? WHERE id = ?').run(postId, i, str(ph.alt, 300, 'Alt text'), row.id);
+    });
+  }
+
+  // ---------- routes ----------
+
+  const routes = [];
+  const route = (method, pattern, opts, fn) => {
+    if (typeof opts === 'function') { fn = opts; opts = {}; }
+    const keys = [];
+    const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '$');
+    routes.push({ method, re, keys, fn, auth: opts.auth ?? 'session' });
+  };
+
+  route('GET', '/api/state', { auth: 'none' }, () => ({ setupNeeded: !q('SELECT 1 FROM users LIMIT 1').get() }));
+
+  route('GET', '/api/invite/:code', { auth: 'none' }, ({ params }) => {
+    const inv = validInvite(params.code);
+    if (!inv) return { valid: false };
+    const u = userById(inv.inviter_id);
+    return { valid: true, inviter: { displayName: u.display_name, username: u.username, avatar: !!u.avatar_photo } };
+  });
+
+  route('POST', '/api/signup', { auth: 'none' }, async ({ req, res }) => {
+    rate(req, 'signup', 10, 3600_000);
+    const b = await json(req);
+    const username = str(b.username, 24, 'Username');
+    const displayName = str(b.displayName, 40, 'Name') || username;
+    const password = typeof b.password === 'string' ? b.password : '';
+    const tz = R.validTz(b.tz) ? b.tz : 'UTC';
+    if (!USERNAME.test(username)) throw bad('Usernames are 2–24 letters, numbers, dots or underscores.');
+    if (password.length < 10) throw bad('Use a password of at least 10 characters.');
+    const first = !q('SELECT 1 FROM users LIMIT 1').get();
+    const inv = first ? null : validInvite(b.invite);
+    if (!first && !inv) throw bad('Finite is invite-only. Ask a friend for a fresh invite link.');
+    if (q('SELECT 1 FROM users WHERE username = ?').get(username)) throw bad('That username is taken.');
+    const recovery = A.recoveryCode();
+    const id = tx(db, () => {
+      const r = q('INSERT INTO users (username, display_name, pass_hash, recovery_hash, tz, is_admin, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(username, displayName, A.hashPassword(password), A.hashPassword(recovery), tz, first ? 1 : 0, ms());
+      const uid = Number(r.lastInsertRowid);
+      if (inv) {
+        q('UPDATE invites SET used_by = ?, used_at = ? WHERE code = ?').run(uid, ms(), inv.code);
+        q('INSERT OR IGNORE INTO friendships VALUES (?, ?, ?)').run(uid, inv.inviter_id, ms());
+        q('INSERT OR IGNORE INTO friendships VALUES (?, ?, ?)').run(inv.inviter_id, uid, ms());
+      }
+      return uid;
+    });
+    startSession(res, req, id);
+    return { ok: true, recoveryCode: recovery };
+  });
+
+  route('POST', '/api/login', { auth: 'none' }, async ({ req, res }) => {
+    const b = await json(req);
+    rate(req, `login:${String(b.username).toLowerCase()}`, 10, 15 * 60_000);
+    const u = q('SELECT * FROM users WHERE username = ?').get(String(b.username || ''));
+    if (!u || !A.verifyPassword(String(b.password || ''), u.pass_hash)) throw new HttpError(401, "That username and password don't match.");
+    if (R.validTz(b.tz) && b.tz !== u.tz) q('UPDATE users SET tz = ? WHERE id = ?').run(b.tz, u.id);
+    startSession(res, req, u.id);
+    return { ok: true };
+  });
+
+  route('POST', '/api/logout', { auth: 'none' }, ({ req, res }) => {
+    const tok = A.parseCookies(req.headers.cookie).finite_session;
+    if (tok) q('DELETE FROM sessions WHERE token_hash = ?').run(A.sha256(tok));
+    res.setHeader('Set-Cookie', 'finite_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+    return { ok: true };
+  });
+
+  route('POST', '/api/recover', { auth: 'none' }, async ({ req, res }) => {
+    rate(req, 'recover', 8, 3600_000);
+    const b = await json(req);
+    const u = q('SELECT * FROM users WHERE username = ?').get(String(b.username || ''));
+    const rc = String(b.recoveryCode || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/(.{4})(?=.)/g, '$1-');
+    if (!u || !A.verifyPassword(rc, u.recovery_hash)) throw new HttpError(401, "That recovery code doesn't match.");
+    if (String(b.newPassword || '').length < 10) throw bad('Use a password of at least 10 characters.');
+    const fresh = A.recoveryCode();
+    q('UPDATE users SET pass_hash = ?, recovery_hash = ? WHERE id = ?').run(A.hashPassword(b.newPassword), A.hashPassword(fresh), u.id);
+    q('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+    startSession(res, req, u.id);
+    return { ok: true, recoveryCode: fresh };
+  });
+
+  route('POST', '/api/reset', { auth: 'none' }, async ({ req, res }) => {
+    rate(req, 'reset', 10, 3600_000);
+    const b = await json(req);
+    const r = q('SELECT * FROM resets WHERE token_hash = ?').get(A.sha256(String(b.token || '')));
+    if (!r || r.used || r.expires_at < ms()) throw bad('That reset link has expired. Ask for a new one.');
+    if (String(b.newPassword || '').length < 10) throw bad('Use a password of at least 10 characters.');
+    const fresh = A.recoveryCode();
+    q('UPDATE users SET pass_hash = ?, recovery_hash = ? WHERE id = ?').run(A.hashPassword(b.newPassword), A.hashPassword(fresh), r.user_id);
+    q('UPDATE resets SET used = 1 WHERE token_hash = ?').run(r.token_hash);
+    q('DELETE FROM sessions WHERE user_id = ?').run(r.user_id);
+    startSession(res, req, r.user_id);
+    return { ok: true, recoveryCode: fresh };
+  });
+
+  route('POST', '/api/admin/reset-link', async ({ req, u }) => {
+    if (!u.is_admin) throw new HttpError(403, 'Only the admin can do that.');
+    const b = await json(req);
+    const target = q('SELECT * FROM users WHERE username = ?').get(String(b.username || ''));
+    if (!target) throw bad('No such user.');
+    const tok = A.token();
+    q('INSERT INTO resets (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(A.sha256(tok), target.id, ms() + DAY);
+    return { url: `${origin(req)}/#/reset/${tok}`, expiresInHours: 24 };
+  });
+
+  route('GET', '/api/me', ({ u }) => {
+    const { settings, pending } = settingsOf(u);
+    const n = now();
+    return {
+      user: { ...userDTO(u, u.id), tz: u.tz, isAdmin: !!u.is_admin },
+      settings, pending,
+      today: { views: viewsToday(u), limit: settings.dailyLimit, appSec: presence(u, 'app'), outsideSec: presence(u, 'outside') },
+      postedToday: !!q('SELECT 1 FROM posts WHERE user_id = ? AND local_day = ? AND imported = 0 AND album_circle_id IS NULL').get(u.id, today(u)),
+      nextDelivery: R.nextDelivery(n, u.tz, settings.deliveries)?.toISOString(),
+    };
+  });
+
+  route('PATCH', '/api/me', async ({ req, u }) => {
+    const b = await json(req);
+    const set = [];
+    const vals = [];
+    if ('displayName' in b) { const v = str(b.displayName, 40, 'Name'); if (!v) throw bad('Name can’t be empty.'); set.push('display_name = ?'); vals.push(v); }
+    if ('bio' in b) { set.push('bio = ?'); vals.push(str(b.bio, 160, 'Bio')); }
+    if ('birthday' in b) {
+      const v = b.birthday === null || b.birthday === '' ? null : String(b.birthday);
+      if (v !== null && !/^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(v)) throw bad('Birthday should look like 07-14.');
+      set.push('birthday = ?'); vals.push(v);
+    }
+    if ('tz' in b) { if (!R.validTz(b.tz)) throw bad('Unknown time zone.'); set.push('tz = ?'); vals.push(b.tz); }
+    if ('avatarUploadId' in b) {
+      const ph = q('SELECT * FROM photos WHERE id = ? AND owner_id = ? AND post_id IS NULL').get(String(b.avatarUploadId), u.id);
+      if (!ph) throw bad('Upload the photo again.');
+      set.push('avatar_photo = ?'); vals.push(ph.id);
+    }
+    if (set.length) q(`UPDATE users SET ${set.join(', ')} WHERE id = ?`).run(...vals, u.id);
+    return { ok: true };
+  });
+
+  route('POST', '/api/settings', async ({ req, u }) => {
+    const b = await json(req);
+    const { key, value } = b;
+    if (!R.validateSetting(key, value)) throw bad('That setting value isn’t allowed.');
+    const v = key === 'deliveries' ? [...value].sort((a, c) => a - c) : value;
+    const { settings } = settingsOf(u);
+    const stored = JSON.parse(u.settings);
+    const pending = JSON.parse(u.pending);
+    if (R.isTighter(key, settings[key], v)) {
+      stored[key] = v; delete pending[key];
+      q('UPDATE users SET settings = ?, pending = ? WHERE id = ?').run(JSON.stringify(stored), JSON.stringify(pending), u.id);
+      return { applied: 'now' };
+    }
+    const from = R.addDays(today(u), 1);
+    pending[key] = { value: v, from };
+    q('UPDATE users SET pending = ? WHERE id = ?').run(JSON.stringify(pending), u.id);
+    return { applied: 'tomorrow', from };
+  });
+
+  // Feed & views
+  route('GET', '/api/feed', ({ u }) => feed(u));
+
+  route('POST', '/api/views', async ({ req, u }) => {
+    const b = await json(req);
+    const p = q('SELECT * FROM posts WHERE id = ?').get(Number(b.postId));
+    if (!canSee(u.id, p)) throw new HttpError(404, 'Not found.');
+    if (p.user_id === u.id) return { counted: false };
+    return recordView(u, p.id, settingsOf(u).settings.dailyLimit);
+  });
+
+  route('POST', '/api/cards/seen', async ({ req, u }) => {
+    const b = await json(req);
+    if (!['birthday', 'memory'].includes(b.kind)) throw bad('Unknown card.');
+    if (b.kind === 'memory' && viewsToday(u) >= settingsOf(u).settings.dailyLimit) throw new HttpError(429, "That's today.", { state: 'limit' });
+    q('INSERT OR IGNORE INTO cards_seen VALUES (?, ?, ?, ?)').run(u.id, b.kind, String(b.ref).slice(0, 40), today(u));
+    return { ok: true };
+  });
+
+  route('POST', '/api/presence', async ({ req, u }) => {
+    const b = await json(req);
+    const area = b.area === 'outside' ? 'outside' : 'app';
+    const t = ms();
+    const day = today(u);
+    const row = q('SELECT * FROM presence WHERE user_id = ? AND day = ? AND area = ?').get(u.id, day, area);
+    const add = row && t - row.last_ping < 30_000 ? Math.min(20, Math.round((t - row.last_ping) / 1000)) : 0;
+    q(`INSERT INTO presence (user_id, day, area, seconds, last_ping) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (user_id, day, area) DO UPDATE SET seconds = seconds + ?, last_ping = ?`).run(u.id, day, area, add, t, add, t);
+    const seconds = (row?.seconds ?? 0) + add;
+    if (area === 'outside') {
+      const limit = settingsOf(u).settings.outsideMinutes * 60;
+      return { seconds, remaining: Math.max(0, limit - seconds), timeUp: seconds >= limit };
+    }
+    return { seconds };
+  });
+
+  // Uploads & posts
+  route('POST', '/api/uploads', async ({ req, u }) => {
+    if (!limiter.allow(`upload:${u.id}`, 200, 3600_000)) throw new HttpError(429, 'Too many uploads for now.');
+    const buf = await readBody(req, 3 * 1024 * 1024);
+    return createPhotoFromUpload(u.id, buf);
+  });
+
+  route('POST', '/api/posts', async ({ req, u }) => {
+    const b = await json(req);
+    const caption = str(b.caption, 280, 'Caption');
+    const location = str(b.location, 80, 'Location');
+    let circleId = null, albumCircleId = null;
+    if (b.albumCircleId) {
+      albumCircleId = Number(b.albumCircleId);
+      const c = q('SELECT * FROM circles WHERE id = ?').get(albumCircleId);
+      if (!c || !c.album_title || !inCircle(albumCircleId, u.id)) throw bad('You’re not part of that album.');
+    } else {
+      if (q('SELECT 1 FROM posts WHERE user_id = ? AND local_day = ? AND imported = 0 AND album_circle_id IS NULL').get(u.id, today(u))) {
+        throw new HttpError(409, "You've shared today's post. Tomorrow's is yours too.");
+      }
+      if (b.circleId) {
+        circleId = Number(b.circleId);
+        if (!q('SELECT 1 FROM circles WHERE id = ? AND owner_id = ?').get(circleId, u.id)) throw bad('Unknown circle.');
+      }
+    }
+    const id = tx(db, () => {
+      const r = q('INSERT INTO posts (user_id, caption, location, circle_id, album_circle_id, local_day, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(u.id, caption, location, circleId, albumCircleId, today(u), ms());
+      const pid = Number(r.lastInsertRowid);
+      attachPhotos(u, pid, b.photos);
+      return pid;
+    });
+    const { settings } = settingsOf(u);
+    return { id, deliversAt: R.nextDelivery(now(), u.tz, settings.deliveries)?.toISOString() };
+  });
+
+  route('POST', '/api/import/post', async ({ req, u }) => {
+    if (!limiter.allow(`import:${u.id}`, 2000, 3600_000)) throw new HttpError(429, 'Importing a lot at once. Try again in a bit.');
+    const b = await json(req);
+    const takenAt = Number(b.takenAt);
+    if (!Number.isFinite(takenAt) || takenAt < Date.UTC(2004, 0, 1) || takenAt > ms()) throw bad('Imported posts need their original date.');
+    const caption = str(String(b.caption || '').slice(0, 280), 280, 'Caption');
+    const id = tx(db, () => {
+      const r = q('INSERT INTO posts (user_id, caption, imported, taken_at, local_day, created_at) VALUES (?, ?, 1, ?, ?, ?)')
+        .run(u.id, caption, takenAt, R.today(new Date(takenAt), u.tz), ms());
+      const pid = Number(r.lastInsertRowid);
+      attachPhotos(u, pid, b.photos);
+      return pid;
+    });
+    return { id };
+  });
+
+  route('GET', '/api/posts/:id', ({ u, params }) => {
+    const p = q('SELECT * FROM posts WHERE id = ?').get(Number(params.id));
+    if (!canSee(u.id, p)) throw new HttpError(404, 'Not found.');
+    if (p.user_id !== u.id) recordView(u, p.id, settingsOf(u).settings.dailyLimit); // profile isn't a back door
+    return postDTO(p, u.id);
+  });
+
+  route('DELETE', '/api/posts/:id', ({ u, params }) => {
+    const p = q('SELECT * FROM posts WHERE id = ? AND user_id = ?').get(Number(params.id), u.id);
+    if (!p) throw new HttpError(404, 'Not found.');
+    const photos = q('SELECT id FROM photos WHERE post_id = ?').all(p.id);
+    q('DELETE FROM posts WHERE id = ?').run(p.id);
+    for (const ph of photos) fs.rmSync(path.join(photoDir, `${ph.id}.jpg`), { force: true });
+    q('DELETE FROM photos WHERE post_id IS NULL AND id IN (' + photos.map(() => '?').join(',') + ')').run(...photos.map((x) => x.id));
+    return { ok: true };
+  });
+
+  route('POST', '/api/posts/:id/like', async ({ req, u, params }) => {
+    const b = await json(req);
+    const p = q('SELECT * FROM posts WHERE id = ?').get(Number(params.id));
+    if (!canSee(u.id, p) || p.user_id === u.id) throw new HttpError(404, 'Not found.');
+    if (b.liked === false) q('DELETE FROM likes WHERE post_id = ? AND user_id = ?').run(p.id, u.id);
+    else q('INSERT OR IGNORE INTO likes VALUES (?, ?, ?)').run(p.id, u.id, ms());
+    return { liked: b.liked !== false };
+  });
+
+  // People
+  route('GET', '/api/users/:username', ({ u, params }) => {
+    const t = q('SELECT * FROM users WHERE username = ?').get(decodeURIComponent(params.username));
+    if (!t || !isFriend(u.id, t.id)) throw new HttpError(404, 'Not found.');
+    const posts = q(`SELECT p.* FROM posts p WHERE p.user_id = $owner AND p.album_circle_id IS NULL
+      AND ($owner = $me OR p.circle_id IS NULL OR EXISTS (SELECT 1 FROM circle_members cm WHERE cm.circle_id = p.circle_id AND cm.user_id = $me))
+      ORDER BY COALESCE(p.taken_at, p.created_at) DESC LIMIT 600`).all({ owner: t.id, me: u.id });
+    const { settings } = settingsOf(u);
+    const ld = R.lastDelivery(now(), u.tz, settings.deliveries).getTime();
+    return {
+      user: userDTO(t, u.id), isSelf: t.id === u.id,
+      friendsSince: t.id === u.id ? null : q('SELECT created_at FROM friendships WHERE user_id = ? AND friend_id = ?').get(u.id, t.id)?.created_at,
+      posts: posts
+        .filter((p) => t.id === u.id || p.imported || p.created_at <= ld) // friends' new posts wait for delivery here too
+        .map((p) => {
+          const cover = q('SELECT id FROM photos WHERE post_id = ? ORDER BY idx LIMIT 1').get(p.id);
+          return {
+            id: p.id, cover: cover ? `/photos/${cover.id}` : null, count: q('SELECT COUNT(*) AS n FROM photos WHERE post_id = ?').get(p.id).n,
+            date: p.taken_at ?? p.created_at, imported: !!p.imported,
+            seen: t.id === u.id || !!q('SELECT 1 FROM views WHERE user_id = ? AND post_id = ?').get(u.id, p.id),
+          };
+        }),
+    };
+  });
+
+  route('GET', '/api/friends', ({ u }) => q(`SELECT u.*, f.created_at AS since FROM friendships f JOIN users u ON u.id = f.friend_id
+    WHERE f.user_id = ? ORDER BY u.display_name COLLATE NOCASE`).all(u.id).map((r) => ({ ...userDTO(r, u.id), since: r.since })));
+
+  route('DELETE', '/api/friends/:id', ({ u, params }) => {
+    const fid = Number(params.id);
+    tx(db, () => {
+      q('DELETE FROM friendships WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)').run(u.id, fid, fid, u.id);
+      q('DELETE FROM circle_members WHERE user_id = ? AND circle_id IN (SELECT id FROM circles WHERE owner_id = ?)').run(fid, u.id);
+      q('DELETE FROM circle_members WHERE user_id = ? AND circle_id IN (SELECT id FROM circles WHERE owner_id = ?)').run(u.id, fid);
+    });
+    return { ok: true };
+  });
+
+  route('POST', '/api/invites', ({ req, u }) => {
+    if (!limiter.allow(`invite:${u.id}`, 30, DAY)) throw new HttpError(429, 'That’s a lot of invites for one day.');
+    const code = A.code(8);
+    q('INSERT INTO invites (code, inviter_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(code, u.id, ms(), ms() + 14 * DAY);
+    return { code, url: `${origin(req)}/i/${code}`, expiresInDays: 14 };
+  });
+
+  route('GET', '/api/invites', ({ u }) => q('SELECT code, created_at AS createdAt, expires_at AS expiresAt FROM invites WHERE inviter_id = ? AND used_by IS NULL AND expires_at > ? ORDER BY created_at DESC').all(u.id, ms()));
+
+  // Circles & shared albums
+  function circleDTO(c, uid) {
+    const members = q('SELECT u.* FROM circle_members m JOIN users u ON u.id = m.user_id WHERE m.circle_id = ?').all(c.id).map((m) => userDTO(m, uid));
+    return { id: c.id, name: c.name, albumTitle: c.album_title, members };
+  }
+  route('GET', '/api/circles', ({ u }) => ({
+    mine: q('SELECT * FROM circles WHERE owner_id = ? ORDER BY name').all(u.id).map((c) => circleDTO(c, u.id)),
+    // Albums you belong to. Members see the album title, never the owner's private circle name.
+    albums: q(`SELECT c.*, o.display_name AS owner_name FROM circles c JOIN circle_members m ON m.circle_id = c.id JOIN users o ON o.id = c.owner_id
+      WHERE m.user_id = ? AND c.album_title IS NOT NULL`).all(u.id).map((c) => ({ id: c.id, albumTitle: c.album_title, ownerName: c.owner_name })),
+  }));
+
+  async function saveCircle(u, b, id) {
+    const name = str(b.name, 40, 'Circle name');
+    if (!name) throw bad('Give the circle a name only you will see.');
+    const albumTitle = b.albumTitle ? str(b.albumTitle, 60, 'Album title') : null;
+    const members = Array.isArray(b.memberIds) ? [...new Set(b.memberIds.map(Number))] : [];
+    for (const m of members) if (!isFriend(u.id, m) || m === u.id) throw bad('Circles can only include your friends.');
+    return tx(db, () => {
+      let cid = id;
+      if (cid) q('UPDATE circles SET name = ?, album_title = ? WHERE id = ? AND owner_id = ?').run(name, albumTitle, cid, u.id);
+      else cid = Number(q('INSERT INTO circles (owner_id, name, album_title, created_at) VALUES (?, ?, ?, ?)').run(u.id, name, albumTitle, ms()).lastInsertRowid);
+      q('DELETE FROM circle_members WHERE circle_id = ?').run(cid);
+      for (const m of members) q('INSERT INTO circle_members VALUES (?, ?)').run(cid, m);
+      return circleDTO(q('SELECT * FROM circles WHERE id = ?').get(cid), u.id);
+    });
+  }
+  route('POST', '/api/circles', async ({ req, u }) => saveCircle(u, await json(req), null));
+  route('PUT', '/api/circles/:id', async ({ req, u, params }) => {
+    if (!q('SELECT 1 FROM circles WHERE id = ? AND owner_id = ?').get(Number(params.id), u.id)) throw new HttpError(404, 'Not found.');
+    return saveCircle(u, await json(req), Number(params.id));
+  });
+  route('DELETE', '/api/circles/:id', ({ u, params }) => {
+    q('DELETE FROM circles WHERE id = ? AND owner_id = ?').run(Number(params.id), u.id);
+    return { ok: true };
+  });
+  route('GET', '/api/albums/:id', ({ u, params }) => {
+    const c = q('SELECT * FROM circles WHERE id = ?').get(Number(params.id));
+    if (!c || !c.album_title || !inCircle(c.id, u.id)) throw new HttpError(404, 'Not found.');
+    const { settings } = settingsOf(u);
+    const ld = R.lastDelivery(now(), u.tz, settings.deliveries).getTime();
+    const items = q('SELECT * FROM posts WHERE album_circle_id = ? ORDER BY created_at DESC').all(c.id)
+      .filter((p) => p.user_id === u.id || p.created_at <= ld)
+      .map((p) => ({ id: p.id, cover: `/photos/${q('SELECT id FROM photos WHERE post_id = ? ORDER BY idx LIMIT 1').get(p.id)?.id}`, by: userById(p.user_id).display_name,
+        seen: p.user_id === u.id || !!q('SELECT 1 FROM views WHERE user_id = ? AND post_id = ?').get(u.id, p.id) }));
+    return { id: c.id, title: c.album_title, owner: userById(c.owner_id).display_name, items };
+  });
+
+  // ---------- devices: Longform on the Mac, and the phone share shortcut ----------
+
+  route('POST', '/api/device/pair-code', ({ u }) => {
+    if (!limiter.allow(`pair:${u.id}`, 20, 3600_000)) throw new HttpError(429, 'Too many codes. Try again later.');
+    const c = A.code(6);
+    q('INSERT INTO pair_codes (code_hash, user_id, expires_at) VALUES (?, ?, ?)').run(A.sha256(c), u.id, ms() + 10 * 60_000);
+    return { code: c, expiresAt: new Date(ms() + 10 * 60_000).toISOString() };
+  });
+
+  route('POST', '/api/device/link', { auth: 'none' }, async ({ req }) => {
+    rate(req, 'link', 10, 15 * 60_000);
+    const b = await json(req);
+    const ch = A.sha256(String(b.code || '').toUpperCase().trim());
+    const pc = q('SELECT * FROM pair_codes WHERE code_hash = ?').get(ch);
+    if (!pc || pc.used || pc.expires_at < ms()) throw bad('That code has expired or was already used. Make a new one in Finite.');
+    q('UPDATE pair_codes SET used = 1 WHERE code_hash = ?').run(ch);
+    const tok = A.token();
+    const id = A.token(9);
+    q('INSERT INTO devices (id, user_id, name, kind, token_hash, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(id, pc.user_id, str(String(b.name || 'Mac').slice(0, 60), 60, 'Name') || 'Mac', 'mac', A.sha256(tok), ms(), ms());
+    return { token: tok, deviceId: id, host: new URL(origin(req)).hostname };
+  });
+
+  route('POST', '/api/device/heartbeat', { auth: 'mac' }, async ({ req, device }) => {
+    const b = await json(req);
+    const health = { version: str(String(b.version || ''), 20, 'v'), blocked: Number(b.blocked) || 0, hostsOK: !!b.hostsOK, pfOK: !!b.pfOK };
+    q('UPDATE devices SET health = ? WHERE id = ?').run(JSON.stringify(health), device.id);
+    return { ok: true };
+  });
+
+  route('POST', '/api/device/summary', { auth: 'mac' }, async ({ req, device }) => {
+    const b = await json(req);
+    if (!Array.isArray(b.days) || b.days.length > 31) throw bad('Bad summary.');
+    for (const d of b.days) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(d.date)) || !Number.isInteger(d.reaches) || d.reaches < 0 || d.reaches > 100000) continue;
+      const interval = Number.isInteger(d.intervalSec) && d.intervalSec >= 0 ? d.intervalSec : null;
+      q(`INSERT INTO mac_days (user_id, date, reaches, interval_sec, top_target, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (user_id, date) DO UPDATE SET reaches = excluded.reaches, interval_sec = excluded.interval_sec, top_target = excluded.top_target, updated_at = excluded.updated_at`)
+        .run(device.user_id, d.date, d.reaches, interval, d.topTarget ? String(d.topTarget).slice(0, 60) : null, ms());
+    }
+    return { ok: true };
+  });
+
+  route('GET', '/api/device/summary', { auth: 'mac' }, ({ device }) => {
+    const u = userById(device.user_id);
+    const { settings: s } = settingsOf(u);
+    const n = now();
+    const unseen = viewsToday(u) < s.dailyLimit ? unseenDelivered(u, s, 200) : [];
+    return {
+      unseen: unseen.length, friendsPosted: new Set(unseen.map((p) => p.user_id)).size, caughtUp: unseen.length === 0,
+      nextDelivery: R.nextDelivery(n, u.tz, s.deliveries)?.toISOString(), bedtime: R.isBedtime(n, u.tz, s.bedtime),
+    };
+  });
+
+  route('DELETE', '/api/device/self', { auth: 'device' }, ({ device }) => {
+    q('DELETE FROM devices WHERE id = ?').run(device.id);
+    return { ok: true };
+  });
+
+  route('GET', '/api/devices', ({ u }) => q('SELECT id, name, kind, created_at AS createdAt, last_seen AS lastSeen, health FROM devices WHERE user_id = ? ORDER BY created_at').all(u.id)
+    .map((d) => ({ ...d, health: d.health ? JSON.parse(d.health) : null })));
+  route('DELETE', '/api/devices/:id', ({ u, params }) => {
+    q('DELETE FROM devices WHERE id = ? AND user_id = ?').run(params.id, u.id);
+    return { ok: true };
+  });
+
+  route('GET', '/api/mac', ({ u }) => {
+    const mac = q("SELECT * FROM devices WHERE user_id = ? AND kind = 'mac' ORDER BY last_seen DESC").all(u.id);
+    return {
+      linked: mac.length > 0,
+      devices: mac.map((d) => ({ id: d.id, name: d.name, lastSeen: d.last_seen, health: d.health ? JSON.parse(d.health) : null })),
+      days: q('SELECT date, reaches, interval_sec AS intervalSec, top_target AS topTarget FROM mac_days WHERE user_id = ? ORDER BY date DESC LIMIT 14').all(u.id),
+    };
+  });
+
+  route('POST', '/api/share-token', async ({ req, u }) => {
+    const b = await json(req);
+    const tok = A.token();
+    const id = A.token(9);
+    q('INSERT INTO devices (id, user_id, name, kind, token_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, u.id, str(String(b.name || 'Phone share shortcut').slice(0, 60), 60, 'Name'), 'share', A.sha256(tok), ms());
+    return { token: tok, deviceId: id, endpoint: `${origin(req)}/api/outside/save` };
+  });
+
+  // ---------- Outside ----------
+
+  route('GET', '/api/outside', ({ u }) => outside(u));
+
+  route('POST', '/api/outside/seen', async ({ req, u }) => {
+    const b = await json(req);
+    const o = outside(u);
+    if (o.state === 'timeup' || o.state === 'bedtime') throw new HttpError(429, 'Outside time is up for today.', { state: o.state });
+    q('INSERT OR IGNORE INTO item_seen VALUES (?, ?)').run(u.id, Number(b.itemId));
+    return { ok: true };
+  });
+
+  route('GET', '/api/sources', ({ u }) => q(`SELECT s.id, s.title, s.feed_url AS feedUrl, s.site_url AS siteUrl, s.last_error AS lastError, s.last_fetch AS lastFetch
+    FROM user_sources us JOIN sources s ON s.id = us.source_id WHERE us.user_id = ? ORDER BY s.title`).all(u.id));
+  route('GET', '/api/sources/suggested', () => F.SUGGESTED);
+
+  route('POST', '/api/sources', async ({ req, u }) => {
+    if (!limiter.allow(`source:${u.id}`, 30, 3600_000)) throw new HttpError(429, 'Too many tries. Try again later.');
+    const b = await json(req);
+    const count = q('SELECT COUNT(*) AS n FROM user_sources WHERE user_id = ?').get(u.id).n;
+    if (count >= MAX_SOURCES) throw bad(`Up to ${MAX_SOURCES} sources. Fewer, better sources is the point.`);
+    let found;
+    try { found = await F.discover(String(b.url || ''), fetcher); }
+    catch (e) { throw bad(e instanceof F.FetchError ? e.message : 'Couldn’t read that feed.'); }
+    let src = q('SELECT * FROM sources WHERE feed_url = ?').get(found.feedUrl);
+    if (!src) {
+      const id = Number(q('INSERT INTO sources (feed_url, title, site_url, last_fetch) VALUES (?, ?, ?, ?)').run(found.feedUrl, found.feed.title, found.feed.siteUrl, ms()).lastInsertRowid);
+      src = q('SELECT * FROM sources WHERE id = ?').get(id);
+      const ins = q('INSERT OR IGNORE INTO source_items (source_id, guid, title, link, summary, published_at, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      for (const it of found.feed.items) ins.run(src.id, it.guid, it.title, it.link, it.summary, it.published, ms());
+    }
+    q('INSERT OR IGNORE INTO user_sources VALUES (?, ?, ?)').run(u.id, src.id, ms());
+    const { settings } = settingsOf(u);
+    return { id: src.id, title: src.title, firstDelivery: R.nextDelivery(now(), u.tz, settings.deliveries)?.toISOString() };
+  });
+
+  route('DELETE', '/api/sources/:id', ({ u, params }) => {
+    q('DELETE FROM user_sources WHERE user_id = ? AND source_id = ?').run(u.id, Number(params.id));
+    return { ok: true };
+  });
+
+  // Saving a link from any app on the phone: share-shortcut token or a session.
+  route('POST', '/api/outside/save', { auth: 'share-or-session' }, async ({ req, u }) => {
+    if (!limiter.allow(`save:${u.id}`, 60, 3600_000)) throw new HttpError(429, 'That’s a lot of saving. Try again later.');
+    const b = await json(req);
+    let url = String(b.url || '').trim();
+    if (!url) url = (String(b.text || '').match(/https?:\/\/\S+/) || [''])[0];
+    let parsed;
+    try { parsed = new URL(url); } catch { throw bad('Share a link (http or https).'); }
+    if (!/^https?:$/.test(parsed.protocol)) throw bad('Share a link (http or https).');
+    if (q('SELECT COUNT(*) AS n FROM saved_links WHERE user_id = ? AND read_at IS NULL').get(u.id).n >= 200) throw bad('Your Saved list is full. Read or clear some first.');
+    let title = str(String(b.title || '').slice(0, 200), 200, 'Title');
+    if (!title) title = await F.pageTitle(parsed.href, fetcher);
+    const id = Number(q('INSERT INTO saved_links (user_id, url, title, note, saved_at) VALUES (?, ?, ?, ?, ?)')
+      .run(u.id, parsed.href, title, str(String(b.note || '').slice(0, 200), 200, 'Note'), ms()).lastInsertRowid);
+    return { id, title, message: 'Saved to Finite. It’ll be in Outside, inside your daily time.' };
+  });
+
+  route('POST', '/api/outside/saved/:id/read', ({ u, params }) => {
+    q('UPDATE saved_links SET read_at = ? WHERE id = ? AND user_id = ?').run(ms(), Number(params.id), u.id);
+    return { ok: true };
+  });
+  route('DELETE', '/api/outside/saved/:id', ({ u, params }) => {
+    q('DELETE FROM saved_links WHERE id = ? AND user_id = ?').run(Number(params.id), u.id);
+    return { ok: true };
+  });
+
+  // ---------- HTTP plumbing ----------
+
+  const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8' };
+
+  function securityHeaders(res) {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    res.setHeader('Permissions-Policy', 'geolocation=(), camera=(), microphone=()');
+  }
+
+  function sendJSON(res, status, obj) {
+    const body = JSON.stringify(obj);
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(body);
+  }
+
+  function serveStatic(req, res, pathname) {
+    let rel = decodeURIComponent(pathname);
+    if (rel === '/' || !path.extname(rel)) rel = '/index.html';
+    const file = path.normalize(path.join(publicDir, rel));
+    if (!file.startsWith(publicDir + path.sep)) { res.writeHead(404); return res.end(); }
+    fs.readFile(file, (err, data) => {
+      if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
+      const ext = path.extname(file);
+      res.writeHead(200, { 'Content-Type': TYPES[ext] || 'application/octet-stream', 'Cache-Control': ext === '.html' || rel === '/sw.js' ? 'no-cache' : 'public, max-age=3600' });
+      res.end(data);
+    });
+  }
+
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  /** Invite links get a real preview card in iMessage/WhatsApp/Messenger. */
+  function serveInvite(req, res, code) {
+    const inv = validInvite(code);
+    const inviter = inv ? userById(inv.inviter_id) : null;
+    const title = inviter ? `${inviter.display_name} invited you to Finite` : 'Finite';
+    const desc = 'Photos from friends, delivered twice a day. No comments, no counts, no endless feed.';
+    const img = `${origin(req)}/og/${encodeURIComponent(code)}`;
+    const meta = `<meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(desc)}"><meta property="og:image" content="${esc(img)}"><meta property="og:type" content="website"><meta name="twitter:card" content="summary">`;
+    const html = fs.readFileSync(path.join(publicDir, 'index.html'), 'utf8').replace('<!--og-->', meta).replace('<title>Finite</title>', `<title>${esc(title)}</title>`);
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(html);
+  }
+
+  function serveOg(req, res, code) {
+    const inv = validInvite(code);
+    const inviter = inv ? userById(inv.inviter_id) : null;
+    if (inviter?.avatar_photo) {
+      const f = path.join(photoDir, `${inviter.avatar_photo}.jpg`);
+      if (fs.existsSync(f)) { res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=600' }); return fs.createReadStream(f).pipe(res); }
+    }
+    res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' });
+    fs.createReadStream(path.join(publicDir, 'icons', 'icon-512.png')).pipe(res);
+  }
+
+  function servePhoto(req, res, id, u) {
+    const ph = q('SELECT * FROM photos WHERE id = ?').get(id);
+    let ok = false;
+    if (ph && u) {
+      if (ph.owner_id === u.id) ok = true;
+      else if (ph.post_id) ok = canSee(u.id, q('SELECT * FROM posts WHERE id = ?').get(ph.post_id));
+      else ok = !!q('SELECT 1 FROM users WHERE avatar_photo = ?').get(ph.id) && isFriend(u.id, ph.owner_id);
+    }
+    if (!ok) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
+    res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=31536000, immutable' });
+    fs.createReadStream(path.join(photoDir, `${ph.id}.jpg`)).on('error', () => res.end()).pipe(res);
+  }
+
+  async function handle(req, res) {
+    securityHeaders(res);
+    const url = new URL(req.url, 'http://x');
+    const p = url.pathname;
+    try {
+      if (p.startsWith('/api/')) {
+        for (const r of routes) {
+          if (r.method !== req.method) continue;
+          const m = p.match(r.re);
+          if (!m) continue;
+          const params = Object.fromEntries(r.keys.map((k, i) => [k, m[i + 1]]));
+          const ctx = { req, res, params, url };
+          const isMutation = req.method !== 'GET';
+          if (r.auth === 'session' || r.auth === 'share-or-session') {
+            const dev = r.auth === 'share-or-session' ? deviceFromBearer(req, ['share']) : null;
+            ctx.u = dev ? userById(dev.user_id) : sessionUser(req);
+            if (!ctx.u) throw new HttpError(401, 'Please log in.');
+            // CSRF: cookie-authenticated writes need our custom header (cross-site forms can't set it).
+            if (!dev && isMutation && req.headers['x-finite'] !== '1') throw new HttpError(403, 'Missing request header.');
+          } else if (r.auth === 'mac' || r.auth === 'device') {
+            ctx.device = deviceFromBearer(req, r.auth === 'mac' ? ['mac'] : ['mac', 'share']);
+            if (!ctx.device) throw new HttpError(401, 'This device is no longer linked.');
+          } else if (isMutation && req.headers['x-finite'] !== '1' && !String(req.headers['x-finite-client'] || '').length) {
+            throw new HttpError(403, 'Missing request header.');
+          }
+          const out = await r.fn(ctx);
+          return sendJSON(res, 200, out ?? { ok: true });
+        }
+        throw new HttpError(404, 'Not found.');
+      }
+      if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'Method not allowed');
+      let m;
+      if ((m = p.match(/^\/photos\/([\w-]+)$/))) return servePhoto(req, res, m[1], sessionUser(req));
+      if ((m = p.match(/^\/i\/([A-Za-z0-9]+)$/))) return serveInvite(req, res, m[1]);
+      if ((m = p.match(/^\/og\/([A-Za-z0-9]+)$/))) return serveOg(req, res, m[1]);
+      if (p === '/healthz') return sendJSON(res, 200, { ok: true });
+      return serveStatic(req, res, p);
+    } catch (e) {
+      if (e instanceof HttpError) return sendJSON(res, e.status, { error: e.message, ...e.extra });
+      log('error', req.method, p, e);
+      return sendJSON(res, 500, { error: 'Something went wrong on our side.' });
+    }
+  }
+
+  function cleanup() {
+    const old = ms() - DAY;
+    for (const ph of q('SELECT id FROM photos WHERE post_id IS NULL AND created_at < ? AND id NOT IN (SELECT avatar_photo FROM users WHERE avatar_photo IS NOT NULL)').all(old)) {
+      fs.rmSync(path.join(photoDir, `${ph.id}.jpg`), { force: true });
+      q('DELETE FROM photos WHERE id = ?').run(ph.id);
+    }
+    q('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
+    q('DELETE FROM pair_codes WHERE expires_at < ?').run(ms() - DAY);
+  }
+
+  return { handle, db, fetchAllSources, cleanup, close: () => db.close() };
+}
