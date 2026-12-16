@@ -111,7 +111,7 @@ test('posting strips EXIF/GPS, allows one post a day, and waits for delivery', a
   const p = await maya.post('/api/posts', { caption: 'Morning light', photos: [{ uploadId: up, alt: 'A window' }] });
   assert.equal(p.status, 200);
   ids.mayaPost = p.body.id;
-  assert.equal(p.body.deliversAt, '2026-12-15T23:00:00.000Z', 'delivers at 18:00 local');
+  assert.equal(p.body.deliversAt, '2026-12-15T16:00:00.000Z', 'delivers at the top of the next hour');
 
   const again = await maya.post('/api/posts', { photos: [{ uploadId: await upload(maya) }] });
   assert.equal(again.status, 409);
@@ -119,9 +119,9 @@ test('posting strips EXIF/GPS, allows one post a day, and waits for delivery', a
   let f = (await ari.get('/api/feed')).body;
   assert.equal(f.items.filter((i) => i.kind === 'post').length, 0, 'not delivered yet');
   assert.equal(f.state, 'caughtup');
-  assert.equal(f.nextDelivery, '2026-12-15T23:00:00.000Z');
+  assert.equal(f.nextDelivery, '2026-12-15T16:00:00.000Z');
 
-  at('2026-12-15T23:00:00Z');
+  at('2026-12-15T16:00:00Z');
   f = (await ari.get('/api/feed')).body;
   const posts = f.items.filter((i) => i.kind === 'post');
   assert.equal(posts.length, 1);

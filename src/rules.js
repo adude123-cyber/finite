@@ -119,9 +119,12 @@ export function isTighter(key, current, next) {
   }
 }
 
+/** Friends' posts arrive every hour, on the hour. Not a setting any more. */
+export const HOURLY = Object.freeze(Array.from({ length: 24 }, (_, i) => i * 60));
+
 export const DEFAULTS = Object.freeze({
   dailyLimit: 40,
-  deliveries: [8 * 60, 18 * 60],
+  deliveries: HOURLY,
   bedtime: { start: 23 * 60, end: 6 * 60 },
   outsideMinutes: 15,
 });
@@ -147,7 +150,8 @@ export function effectiveSettings(stored, pending, now, tz) {
   for (const [k, p] of Object.entries(pending || {})) {
     if (p.from <= day) out[k] = p.value; else stillPending[k] = p;
   }
-  if (out.deliveries) out.deliveries = [...out.deliveries].sort((a, b) => a - b);
+  out.deliveries = HOURLY; // older accounts stored 1–3 daily times; everyone is hourly now
+  delete stillPending.deliveries;
   return { settings: out, pending: stillPending };
 }
 

@@ -1,6 +1,6 @@
 # Finite
 
-Photos from friends, delivered twice a day. Likes only, no comments, no counts, and the feed ends.
+Photos from friends, delivered every hour on the hour. Likes only, no comments, no counts, and the feed ends.
 
 Finite is a small, self-hosted, phone-friendly web app (installable PWA) for you and the people you invite. No email, no ads, no tracking, no dependencies: Node 24 built-ins only.
 
@@ -24,7 +24,7 @@ Fresh start: `rm -rf data && npm start`, then open the site; the first account b
 | Import your old posts from Instagram and Facebook | Endless scrolling |
 
 **The rules that make it finite**
-- **Deliveries.** Friends' new posts arrive at 8:00 and 18:00 in your time zone (choose 1–3 times).
+- **Deliveries.** Friends' new posts arrive every hour, on the hour. If nothing new has arrived since you last looked, Finite doesn't open its feed at all: it shows one quote and a Leave button (with small links to Post and Instead).
 - **Caught up is the end.** Only unseen posts from the last 3 days, one per screen, then "You're all caught up."
 - **Daily limit.** 40 posts a day by default, counted on the server (60% visible for 1 s).
 - **One post a day** per person. Shared-album additions don't count.
@@ -70,7 +70,7 @@ Layout: `server.js` (HTTP), `src/rules.js` (deliveries, bedtime, ratchet), `src/
 
 ## Instead (the other half of Finite)
 
-Finite has two equal halves: **friends' photos** (delivered twice a day, then the feed ends) and **Instead**, what to do with the time you got back.
+Finite has two equal halves: **friends' photos** (delivered hourly, then the feed ends) and **Instead**, what to do with the time you got back.
 
 - **Right now, you could…** three ideas picked for the time of day (move, make, read, people, outside, rest, learn), with 3 shuffles.
 - **What friends are doing instead**: when a friend ticks something off, you see it (text only; turn it off in the Instead tab). Tap “Me too”.
@@ -89,3 +89,15 @@ Anyone can create an account (set `FINITE_INVITE_ONLY=1` to require invites). Ad
 ## Deploy
 
 `render.yaml` deploys the Dockerfile on Render with a 1 GB persistent disk at `/data` (disks need a paid instance). Any host that runs a Docker image with a persistent volume at `/data` works the same way.
+
+## Today card
+
+One small card at the top of each delivery (and on Instead): weather for your town (Open-Meteo, never GPS), sunrise/sunset, your next few things today, reminders, and three headlines from your Outside sources. It also bends the Instead ideas toward the actual day: rain or extreme temperatures → indoor ideas; something on your calendar within 45 minutes → short ones; a clear sunset coming → watch it; a free evening → make a plan.
+
+Calendar comes in two ways: a private iCalendar link (Google "secret address in iCal format", Outlook publish, iCloud public link), stored server-side and never sent back to the browser; or an iPhone Shortcut that posts just today's events and reminders to `/api/today/push` with a share key. Pushed items are shown only on the day they were sent.
+
+Weather data: [Open-Meteo](https://open-meteo.com/) (CC BY 4.0). Its free API is for non-commercial use; a commercial Finite needs their paid plan.
+
+## Posting
+
+Pick up to 10 photos, crop (4:5, 1:1 or original; drag to position, pinch or slide to zoom), write a caption, share. No filters, no adjustments. Re-encoding in the browser strips EXIF, including GPS.

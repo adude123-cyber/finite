@@ -215,6 +215,21 @@ export function open(dataDir) {
       created_at INTEGER NOT NULL,
       PRIMARY KEY (plan_id, user_id)
     );
+    CREATE TABLE IF NOT EXISTS today_prefs (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      place_name TEXT, lat REAL, lon REAL,
+      unit TEXT NOT NULL DEFAULT 'c',
+      ics_url TEXT,                -- private calendar link: never sent back to the browser
+      headlines INTEGER NOT NULL DEFAULT 1,
+      show INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE IF NOT EXISTS today_pushed (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      local_day TEXT NOT NULL,     -- only shown on this day, then ignored
+      events TEXT NOT NULL DEFAULT '[]',
+      reminders TEXT NOT NULL DEFAULT '[]',
+      updated_at INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS instead_prefs (
       user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       share INTEGER NOT NULL DEFAULT 1

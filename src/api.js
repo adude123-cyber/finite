@@ -6,6 +6,7 @@ import * as R from './rules.js';
 import * as A from './auth.js';
 import * as F from './feeds.js';
 import * as I from './ideas.js';
+import * as T from './today.js';
 
 const DAY = 86400_000;
 const SESSION_DAYS = 90;
@@ -46,7 +47,8 @@ export function inspectJpeg(buf) {
 
 // ---------- app ----------
 
-export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch = false, openSignup = false, downloadURL = null, log = console.log } = {}) {
+export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch = false, openSignup = false, downloadURL = null, log = console.log,
+  weatherBase = 'https://api.open-meteo.com', geoBase = 'https://geocoding-api.open-meteo.com' } = {}) {
   const db = open(dataDir);
   const photoDir = path.join(dataDir, 'photos');
   const publicDir = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'public');
@@ -139,7 +141,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     const t = ms();
     const ld = R.lastDelivery(now(), u.tz, s.deliveries).getTime();
     return q(`SELECT p.* FROM posts p
-      WHERE p.imported = 0 AND p.user_id != $me AND p.created_at <= $ld AND p.created_at >= $since
+      WHERE p.imported = 0 AND p.user_id != $me AND p.created_at < $ld AND p.created_at >= $since
         AND NOT EXISTS (SELECT 1 FROM views v WHERE v.user_id = $me AND v.post_id = p.id)
         AND ${VISIBLE_SQL}
       ORDER BY p.created_at ASC LIMIT $lim`).all({ me: u.id, ld, since: t - R.FEED_WINDOW_MS, lim: limit });
@@ -174,7 +176,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
 
     // Sunday Recap: after the last delivery on Sunday, up to 9 older posts you missed.
     const loc = R.local(n, u.tz);
-    if (left > 0 && loc.weekday === 0 && loc.minutes >= Math.max(...s.deliveries)) {
+    if (left > 0 && loc.weekday === 0 && loc.minutes >= 18 * 60) {
       const recap = q(`SELECT p.* FROM posts p
         WHERE p.imported = 0 AND p.user_id != $me AND p.created_at < $from AND p.created_at >= $weekAgo
           AND NOT EXISTS (SELECT 1 FROM views v WHERE v.user_id = $me AND v.post_id = p.id)
@@ -214,7 +216,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     const groups = sources.map((src) => ({
       source: { id: src.id, title: src.title, siteUrl: src.site_url },
       items: q(`SELECT i.id, i.title, i.link, i.summary, i.published_at AS publishedAt FROM source_items i
-        WHERE i.source_id = ? AND i.fetched_at <= ? AND COALESCE(i.published_at, i.fetched_at) >= ?
+        WHERE i.source_id = ? AND i.fetched_at < ? AND COALESCE(i.published_at, i.fetched_at) >= ?
           AND NOT EXISTS (SELECT 1 FROM item_seen s WHERE s.user_id = ? AND s.item_id = i.id)
         ORDER BY COALESCE(i.published_at, i.fetched_at) DESC LIMIT ?`).all(src.id, ld, ms() - R.FEED_WINDOW_MS, u.id, PER_SOURCE),
     })).filter((g) => g.items.length);
@@ -424,11 +426,160 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     });
   }
 
-  function suggestions(u, shuffle) {
+  function suggestions(u, shuffle, ctx = {}) {
     const day = today(u);
     const doneToday = q('SELECT idea_id FROM instead_done WHERE user_id = ? AND local_day = ? AND idea_id IS NOT NULL').all(u.id, day).map((r) => r.idea_id);
-    return I.pick({ userId: u.id, day, hour: R.local(now(), u.tz).hh, shuffle, doneToday }).map((i) => ({ ...i, kindName: I.KINDS[i.kind] }));
+    return I.pick({ userId: u.id, day, hour: R.local(now(), u.tz).hh, shuffle, doneToday, ctx }).map((i) => ({ ...i, kindName: I.KINDS[i.kind] }));
   }
+
+  // ---------- Today: weather, sun, calendar, headlines ----------
+
+  const todayCache = new Map(); // key → { at, value }
+  async function cached(key, ttl, fn) {
+    const hit = todayCache.get(key);
+    if (hit && ms() - hit.at < ttl) return hit.value;
+    const value = await fn();
+    todayCache.set(key, { at: ms(), value });
+    if (todayCache.size > 2000) todayCache.delete(todayCache.keys().next().value);
+    return value;
+  }
+  const getJSON = async (url) => JSON.parse((await fetcher(url, { timeoutMs: 5000, maxBytes: 1024 * 1024 })).body);
+  const todayPrefs = (u) => q('SELECT * FROM today_prefs WHERE user_id = ?').get(u.id) || { unit: 'c', headlines: 1, show: 1 };
+
+  async function weatherFor(p) {
+    if (p.lat == null) return null;
+    const key = `w|${p.lat.toFixed(2)}|${p.lon.toFixed(2)}|${p.unit}`;
+    try { return T.summarizeWeather(await cached(key, 30 * 60_000, () => getJSON(T.forecastURL(weatherBase, p.lat, p.lon, p.unit))), ms(), p.unit); }
+    catch (e) { log(`weather: ${e.message}`); return null; }
+  }
+
+  async function calendarFor(u, p) {
+    const day = today(u);
+    const items = [];
+    let error = null;
+    if (p.ics_url) {
+      try {
+        const evs = await cached(`ics|${u.id}|${p.ics_url}`, 15 * 60_000, async () => T.parseICS((await fetcher(p.ics_url, { timeoutMs: 6000, maxBytes: 5 * 1024 * 1024 })).body));
+        items.push(...T.eventsOn(evs, day, u.tz));
+      } catch (e) { error = 'Couldn’t read your calendar link just now.'; log(`ics: ${e.message}`); }
+    }
+    const pushed = q('SELECT * FROM today_pushed WHERE user_id = ? AND local_day = ?').get(u.id, day);
+    if (pushed) {
+      for (const ev of JSON.parse(pushed.events)) {
+        const start = ev.minutes == null ? null : R.zoned(day, ev.minutes, u.tz).getTime();
+        if (!items.some((x) => x.title === ev.title && x.start === start)) items.push({ title: ev.title, allDay: start == null, start, end: start });
+      }
+    }
+    items.sort((a, b) => (a.allDay === b.allDay ? (a.start ?? 0) - (b.start ?? 0) : a.allDay ? -1 : 1));
+    return { items, reminders: pushed ? JSON.parse(pushed.reminders) : [], connected: !!(p.ics_url || pushed), error };
+  }
+
+  function headlinesFor(u) {
+    const { settings: s } = settingsOf(u);
+    const ld = R.lastDelivery(now(), u.tz, s.deliveries).getTime();
+    const rows = q(`SELECT i.title, s.title AS source FROM source_items i
+      JOIN user_sources us ON us.source_id = i.source_id AND us.user_id = ?
+      JOIN sources s ON s.id = i.source_id
+      WHERE i.fetched_at < ? AND COALESCE(i.published_at, i.fetched_at) >= ?
+      ORDER BY COALESCE(i.published_at, i.fetched_at) DESC LIMIT 30`).all(u.id, ld, ms() - DAY);
+    // Newest first, one per source before any source gets a second.
+    const first = rows.filter((x, i) => rows.findIndex((y) => y.source === x.source) === i);
+    return [...first, ...rows.filter((x) => !first.includes(x))].slice(0, 3);
+  }
+
+  /** Everything the card shows, plus the context that shapes Instead ideas. */
+  async function todayCard(u) {
+    const p = todayPrefs(u);
+    const n = now().getTime();
+    const day = today(u);
+    const [weather, cal] = await Promise.all([weatherFor(p), calendarFor(u, p)]);
+    const sun = p.lat != null ? T.sunTimes(day, p.lat, p.lon) : null;
+    const upcoming = cal.items.filter((e) => e.allDay || (e.end ?? e.start) > n);
+    const nextTimed = upcoming.find((e) => !e.allDay && e.start > n);
+    const hour = R.local(now(), u.tz).hh;
+    const eveningStart = R.zoned(day, 17 * 60, u.tz).getTime();
+    const ctx = {
+      rainAt: weather?.rainAt && weather.rainAt - n <= 3 * 3600_000 ? weather.rainAt : null,
+      wetNow: !!weather?.wetNow, tooCold: !!weather?.tooCold, tooHot: !!weather?.tooHot,
+      sunset: sun?.sunset && sun.sunset > n && sun.sunset - n <= 3 * 3600_000 && weather && !weather.wetNow && (weather.code ?? 9) <= 2 ? sun.sunset : null,
+      nextEvent: nextTimed && nextTimed.start - n <= 45 * 60_000 ? { title: nextTimed.title, at: nextTimed.start } : null,
+      freeEvening: !!(cal.connected && hour >= 11 && hour < 17 && !cal.items.some((e) => !e.allDay && (e.end ?? e.start) > eveningStart)),
+    };
+    return {
+      show: !!p.show,
+      place: p.place_name || null,
+      weather, sun: sun && { sunrise: sun.sunrise, sunset: sun.sunset, polar: sun.polar || null },
+      events: upcoming.slice(0, 3), moreEvents: Math.max(0, upcoming.length - 3),
+      reminders: cal.reminders.slice(0, 3),
+      calendar: { connected: cal.connected, error: cal.error },
+      headlines: p.headlines ? headlinesFor(u) : [],
+      setUp: !!(p.place_name || cal.connected),
+      ctx,
+    };
+  }
+
+  route('GET', '/api/today', async ({ u }) => todayCard(u));
+
+  route('GET', '/api/today/settings', ({ u }) => {
+    const p = todayPrefs(u);
+    const pushed = q('SELECT updated_at FROM today_pushed WHERE user_id = ?').get(u.id);
+    let icsHost = null;
+    try { icsHost = p.ics_url ? new URL(p.ics_url).hostname : null; } catch { /* stored links are always valid */ }
+    return { place: p.place_name ? { name: p.place_name, lat: p.lat, lon: p.lon } : null, unit: p.unit, headlines: !!p.headlines, show: !!p.show,
+      calendarLink: icsHost, shortcutLastSent: pushed?.updated_at ?? null };
+  });
+
+  route('GET', '/api/today/places', async ({ u, url }) => {
+    if (!limiter.allow(`geo:${u.id}`, 60, 3600_000)) throw new HttpError(429, 'Too many searches. Try again in a bit.');
+    const name = String(url.searchParams.get('q') || '').trim().slice(0, 80);
+    if (name.length < 2) return { places: [] };
+    try { return { places: T.places(await getJSON(T.geocodeURL(geoBase, name))) }; }
+    catch { throw new HttpError(502, 'Couldn’t look that up right now.'); }
+  });
+
+  route('PUT', '/api/today/settings', async ({ req, u }) => {
+    const b = await json(req);
+    q('INSERT OR IGNORE INTO today_prefs (user_id) VALUES (?)').run(u.id);
+    if ('place' in b) {
+      if (b.place === null) q('UPDATE today_prefs SET place_name = NULL, lat = NULL, lon = NULL WHERE user_id = ?').run(u.id);
+      else {
+        const lat = Number(b.place?.lat), lon = Number(b.place?.lon);
+        if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) throw bad('Pick a place from the list.');
+        q('UPDATE today_prefs SET place_name = ?, lat = ?, lon = ? WHERE user_id = ?').run(str(b.place.name, 80, 'Place') || 'Here', lat, lon, u.id);
+      }
+    }
+    if ('unit' in b) q('UPDATE today_prefs SET unit = ? WHERE user_id = ?').run(b.unit === 'f' ? 'f' : 'c', u.id);
+    if ('headlines' in b) q('UPDATE today_prefs SET headlines = ? WHERE user_id = ?').run(b.headlines ? 1 : 0, u.id);
+    if ('show' in b) q('UPDATE today_prefs SET show = ? WHERE user_id = ?').run(b.show ? 1 : 0, u.id);
+    if ('calendarLink' in b) {
+      if (!b.calendarLink) q('UPDATE today_prefs SET ics_url = NULL WHERE user_id = ?').run(u.id);
+      else {
+        let link = String(b.calendarLink).trim().replace(/^webcals?:\/\//i, 'https://');
+        try { link = new URL(link).href; } catch { throw bad('That doesn’t look like a link.'); }
+        let body;
+        try { body = (await fetcher(link, { timeoutMs: 8000, maxBytes: 5 * 1024 * 1024 })).body; }
+        catch (e) { throw bad(e instanceof F.FetchError ? e.message : 'Couldn’t open that link.'); }
+        if (!/BEGIN:VCALENDAR/.test(body)) throw bad('That link isn’t a calendar. Look for the “secret address in iCal format”.');
+        const events = T.parseICS(body);
+        q('UPDATE today_prefs SET ics_url = ? WHERE user_id = ?').run(link, u.id);
+        for (const k of todayCache.keys()) if (k.startsWith(`ics|${u.id}|`)) todayCache.delete(k);
+        return { ok: true, eventsToday: T.eventsOn(events, today(u), u.tz).length };
+      }
+    }
+    return { ok: true };
+  });
+
+  // The iPhone Shortcut sends today's events and reminders. They're only shown today.
+  route('POST', '/api/today/push', { auth: 'share-or-session' }, async ({ req, u }) => {
+    if (!limiter.allow(`push:${u.id}`, 60, 3600_000)) throw new HttpError(429, 'Too many updates. Try again in a bit.');
+    const b = await json(req);
+    const events = T.parseLines(b.events ?? '', 30);
+    const reminders = T.parseLines(b.reminders ?? '', 20).map((r) => r.title);
+    q(`INSERT INTO today_pushed (user_id, local_day, events, reminders, updated_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (user_id) DO UPDATE SET local_day = excluded.local_day, events = excluded.events, reminders = excluded.reminders, updated_at = excluded.updated_at`)
+      .run(u.id, today(u), JSON.stringify(events), JSON.stringify(reminders), ms());
+    return { ok: true, events: events.length, reminders: reminders.length };
+  });
 
   const sharesInstead = (uid) => (q('SELECT share FROM instead_prefs WHERE user_id = ?').get(uid)?.share ?? 1) === 1;
 
@@ -449,10 +600,12 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     return { share: !!b.share };
   });
 
-  route('GET', '/api/instead', ({ u, url }) => {
+  route('GET', '/api/instead', async ({ u, url }) => {
     const shuffle = Math.max(0, Math.min(MAX_SHUFFLES, Number(url.searchParams.get('shuffle')) || 0));
+    const card = await todayCard(u).catch(() => null);
     return {
-      ideas: suggestions(u, shuffle), shuffle, shufflesLeft: MAX_SHUFFLES - shuffle,
+      today: card,
+      ideas: suggestions(u, shuffle, card?.ctx), note: I.contextNote(card?.ctx), shuffle, shufflesLeft: MAX_SHUFFLES - shuffle,
       mine: q('SELECT text FROM instead_mine WHERE user_id = ? ORDER BY idx').all(u.id).map((r) => r.text),
       done: q('SELECT * FROM instead_done WHERE user_id = ? AND local_day = ? ORDER BY created_at').all(u.id, today(u)).map(doneDTO),
       plans: plansFor(u),
@@ -655,6 +808,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
   route('POST', '/api/settings', async ({ req, u }) => {
     const b = await json(req);
     const { key, value } = b;
+    if (key === 'deliveries') throw bad('Deliveries come every hour, on the hour. There’s nothing to set.');
     if (!R.validateSetting(key, value)) throw bad('That setting value isn’t allowed.');
     const v = key === 'deliveries' ? [...value].sort((a, c) => a - c) : value;
     const { settings } = settingsOf(u);
@@ -809,7 +963,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       user: userDTO(t, u.id), isSelf: t.id === u.id,
       friendsSince: t.id === u.id ? null : q('SELECT created_at FROM friendships WHERE user_id = ? AND friend_id = ?').get(u.id, t.id)?.created_at,
       posts: posts
-        .filter((p) => t.id === u.id || p.imported || p.created_at <= ld) // friends' new posts wait for delivery here too
+        .filter((p) => t.id === u.id || p.imported || p.created_at < ld) // friends' new posts wait for delivery here too
         .map((p) => {
           const cover = q('SELECT id FROM photos WHERE post_id = ? ORDER BY idx LIMIT 1').get(p.id);
           return {
@@ -885,7 +1039,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     const { settings } = settingsOf(u);
     const ld = R.lastDelivery(now(), u.tz, settings.deliveries).getTime();
     const items = q('SELECT * FROM posts WHERE album_circle_id = ? ORDER BY created_at DESC').all(c.id)
-      .filter((p) => p.user_id === u.id || p.created_at <= ld)
+      .filter((p) => p.user_id === u.id || p.created_at < ld)
       .map((p) => ({ id: p.id, cover: `/photos/${q('SELECT id FROM photos WHERE post_id = ? ORDER BY idx LIMIT 1').get(p.id)?.id}`, by: userById(p.user_id).display_name,
         seen: p.user_id === u.id || !!q('SELECT 1 FROM views WHERE user_id = ? AND post_id = ?').get(u.id, p.id) }));
     return { id: c.id, title: c.album_title, owner: userById(c.owner_id).display_name, items };
@@ -975,7 +1129,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     const id = A.token(9);
     q('INSERT INTO devices (id, user_id, name, kind, token_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)')
       .run(id, u.id, str(String(b.name || 'Phone share shortcut').slice(0, 60), 60, 'Name'), 'share', A.sha256(tok), ms());
-    return { token: tok, deviceId: id, endpoint: `${origin(req)}/api/outside/save` };
+    return { token: tok, deviceId: id, endpoint: `${origin(req)}/api/outside/save`, todayEndpoint: `${origin(req)}/api/today/push` };
   });
 
   // ---------- Outside ----------

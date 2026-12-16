@@ -69,7 +69,7 @@ p { margin: .4rem 0; }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .stack > * + * { margin-top: 12px; }
 label { display: block; font-weight: 600; font-size: .9rem; margin-bottom: 4px; }
-input[type=text], input[type=password], input[type=url], input[type=number], input[type=time], select, textarea {
+input[type=text], input[type=search], input[type=datetime-local], input[type=password], input[type=url], input[type=number], input[type=time], select, textarea {
   width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); outline: none; }
 input:focus, select:focus, textarea:focus { border-color: var(--ink); }
 textarea { resize: vertical; min-height: 80px; }
@@ -206,3 +206,35 @@ i.reach { background: var(--accent); opacity: .7; }
 .list.compact li { flex-wrap: wrap; }
 .list.compact li > span:nth-child(2) { flex: 1 1 60%; }
 .list.compact .btn { padding: 6px 14px; min-height: 38px; font-size: .9rem; }
+/* Composer: crop and caption, nothing else */
+.editor-stage { touch-action: none; cursor: grab; user-select: none; }
+.editor-stage:active { cursor: grabbing; }
+.editor-stage canvas { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+.cropbar { display: flex; align-items: center; gap: 14px; margin-top: 12px; flex-wrap: wrap; }
+.cropbar .zoom { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 140px; margin: 0; font-weight: 400; }
+.cropbar input[type=range] { flex: 1; accent-color: var(--ink); }
+/* Quote gate: nothing new, so nothing to open */
+.gate { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 32px 24px; text-align: center; }
+.gate-in { max-width: 30rem; }
+.gate figure { margin: 28px 0 36px; }
+.gate blockquote { margin: 0; }
+.gate blockquote h1 { font-size: clamp(1.6rem, 6vw, 2.2rem); line-height: 1.25; font-weight: 500; }
+.gate figcaption { margin-top: 14px; }
+.gate .leave { min-width: 180px; font-size: 1.1rem; padding: 14px 28px; }
+.gate-links { margin-top: 22px; color: var(--muted); }
+.gate-links a { color: var(--muted); }
+.gate .ring { margin: 0 auto 20px; }
+/* Today card */
+.today { margin-bottom: 16px; }
+.today-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+.today-head a { text-decoration: none; }
+.today-wx { margin-bottom: 4px; }
+.today-temp { font-family: var(--serif); font-size: 2rem; line-height: 1; }
+.today-list, .today-news { list-style: none; margin: 10px 0 0; padding: 10px 0 0; border-top: 1px solid var(--line); display: grid; gap: 6px; }
+.today-list li { display: grid; grid-template-columns: 5.5rem 1fr; gap: 8px; }
+.today-list .when { color: var(--muted); font-variant-numeric: tabular-nums; }
+.today-news li { line-height: 1.35; }
+.today-credit { margin-top: 10px; font-size: .72rem; }
+.today-credit a { color: var(--muted); }
+.today-setup { display: block; text-decoration: none; margin-bottom: 16px; }
+.feed-today { padding: 12px 16px 0; scroll-snap-align: start; }

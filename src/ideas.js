@@ -80,21 +80,48 @@ function hash(s) {
 /**
  * Three ideas for right now, stable for the same user, day, hour block and shuffle count,
  * from different kinds, skipping what you already did today.
+ * `ctx` (from the Today card) bends them toward the actual day:
+ *   rain or extreme heat/cold → nothing outdoors; something on the calendar soon → short ones;
+ *   a clear sunset in the next hours → watch it; a free evening → make a plan.
+ * Ideas with an `at` time keep a "{at}" placeholder for the reader's clock format.
  */
-export function pick({ userId, day, hour, shuffle = 0, doneToday = [], count = 3 }) {
+export function pick({ userId, day, hour, shuffle = 0, doneToday = [], count = 3, ctx = {} }) {
   const block = Math.floor(hour / 3);
-  const pool = IDEAS.filter((i) => fits(i, hour) && !doneToday.includes(i.id));
+  const stayIn = !!(ctx.rainAt || ctx.wetNow || ctx.tooCold || ctx.tooHot);
+  const short = !!ctx.nextEvent;
+  const pool = IDEAS.filter((i) => fits(i, hour) && !doneToday.includes(i.id)
+    && !(stayIn && i.where === 'out')
+    && !(short && (i.minutes > 10 || i.minutes === 0)));
   const ranked = pool
     .map((i) => ({ i, r: hash(`${userId}|${day}|${block}|${shuffle}|${i.id}`) }))
     .sort((a, b) => a.r - b.r)
     .map((x) => x.i);
-  const out = [];
-  const kinds = new Set();
+
+  const lead = [];
+  if (shuffle === 0 && ctx.sunset && !stayIn && !short && !doneToday.includes('sunset')) {
+    lead.push({ ...BY_ID.sunset, text: 'Sunset is at {at}. Find a spot to watch it', at: ctx.sunset, why: 'Clear enough to see it' });
+  }
+  if (shuffle === 0 && ctx.freeEvening && !short && !doneToday.includes('make-plan')) {
+    lead.push({ ...BY_ID['make-plan'], text: 'Your evening is free. Ask a friend to do something', why: 'Nothing on your calendar after 5' });
+  }
+
+  const out = [...lead];
+  const kinds = new Set(out.map((i) => i.kind));
   for (const i of ranked) {
     if (out.length >= count) break;
-    if (kinds.has(i.kind)) continue;
+    if (kinds.has(i.kind) || out.some((o) => o.id === i.id)) continue;
     kinds.add(i.kind); out.push(i);
   }
-  for (const i of ranked) { if (out.length >= count) break; if (!out.includes(i)) out.push(i); }
-  return out;
+  for (const i of ranked) { if (out.length >= count) break; if (!out.some((o) => o.id === i.id)) out.push(i); }
+  return out.slice(0, count);
+}
+
+/** One line explaining why the ideas lean the way they do, or null. "{at}" is filled in by the reader. */
+export function contextNote(ctx = {}) {
+  if (ctx.nextEvent) return { text: `${ctx.nextEvent.title} at {at}, so these are short.`, at: ctx.nextEvent.at };
+  if (ctx.wetNow) return { text: 'It’s wet out, so these are indoors.' };
+  if (ctx.rainAt) return { text: 'Rain likely around {at}, so these are indoors.', at: ctx.rainAt };
+  if (ctx.tooCold) return { text: 'It’s bitterly cold, so these are indoors.' };
+  if (ctx.tooHot) return { text: 'It’s very hot out, so these are indoors.' };
+  return null;
 }

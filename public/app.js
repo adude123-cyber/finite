@@ -38,14 +38,18 @@ function icon(name) {
 function toast(msg) {
   document.querySelectorAll('.toast').forEach((t) => t.remove());
   const t = h('div', { class: 'toast', role: 'status' }, msg);
-  document.body.append(t);
+  document.put(body, t);
   setTimeout(() => t.remove(), 3000);
 }
 
 function avatar(user, size = 36) {
   const style = { width: `${size}px`, height: `${size}px`, fontSize: `${size * 0.42}px` };
-  if (user?.avatar) return h('img', { class: 'avatar', src: user.avatar, alt: '', style, loading: 'lazy' });
-  return h('span', { class: 'avatar', style, 'aria-hidden': 'true' }, (user?.displayName || '?').slice(0, 1).toUpperCase());
+  const initial = () => h('span', { class: 'avatar', style, 'aria-hidden': 'true' }, (user?.displayName || '?').slice(0, 1).toUpperCase());
+  if (!user?.avatar) return initial();
+  // Photos are only served to friends; anyone else (e.g. a shared-album member) sees the initial.
+  const img = h('img', { class: 'avatar', src: user.avatar, alt: '', style, loading: 'lazy' });
+  img.addEventListener('error', () => img.replaceWith(initial()), { once: true });
+  return img;
 }
 
 const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -60,6 +64,8 @@ function when(ms) {
   if (days < 7) return d.toLocaleDateString([], { weekday: 'long' });
   return d.toLocaleDateString([], { month: 'short', day: 'numeric', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
 }
+/** Append children, skipping null/false (Element.append would print them as text). */
+const put = (el, ...kids) => el.append(...kids.flat(Infinity).filter((k) => k != null && k !== false));
 const mins = (sec) => (sec < 60 ? 'under a minute' : `${Math.round(sec / 60)} min`);
 
 // ---------- API ----------
@@ -152,6 +158,7 @@ async function render() {
       case 'album': view = await AlbumPage(b); break;
       case 'import': view = ImportPage(); break;
       case 'mac': view = await MacPage(); break;
+      case 'today': view = await TodaySetupPage(); break;
       case 'share-setup': view = SharePage(); break;
       case 'about': view = AboutPage(); break;
       default: view = h('div', { class: 'page' }, h('h1', {}, 'Not here'), h('a', { href: '#/' }, 'Back to Finite'));
@@ -159,7 +166,7 @@ async function render() {
   } catch (e) {
     view = h('div', { class: 'page' }, h('h1', {}, 'Hmm.'), h('p', { class: 'muted' }, e.message), h('a', { class: 'btn', href: '#/' }, 'Back to the feed'));
   }
-  app.replaceChildren(view, state.me && !isPublicRoute() ? tabbar() : '');
+  app.replaceChildren(view, state.me && !isPublicRoute() && !view.dataset?.bare ? tabbar() : '');
   app.querySelector('h1')?.setAttribute('tabindex', '-1');
 }
 
@@ -181,7 +188,7 @@ async function WelcomePage() {
     h('h1', {}, 'Less scrolling.', h('br'), 'More living.'),
     h('div', { class: 'points' },
       h('div', {}, '· Ideas for what to do instead, right now.'),
-      h('div', {}, '· Plans with friends, and their photos twice a day.'),
+      h('div', {}, '· Plans with friends, and their photos once an hour.'),
       h('div', {}, '· Likes are private. No comments, no counts.'),
       h('div', {}, '· The feed ends. That’s the point.')),
     st.openSignup || st.setupNeeded ? h('a', { class: 'btn primary block', href: '#/signup', style: { marginBottom: '10px' } }, 'Create an account') : null,
@@ -241,7 +248,7 @@ function SignupPage() {
 async function JoinPage(code) {
   const info = await api('GET', `/api/invite/${encodeURIComponent(code)}`);
   if (!info.valid) return h('div', { class: 'welcome' }, h('h1', {}, 'This invite has expired'), h('p', { class: 'muted' }, 'Invite links work once and last two weeks. Ask your friend for a fresh one.'), h('a', { class: 'btn', href: '#/login' }, 'I already have an account'));
-  return formPage(`${info.inviter.displayName} invited you`, 'Finite is photos from friends, delivered twice a day. Likes only, no comments, no counts, and the feed ends.', accountFields(), 'Join Finite', async (d) => {
+  return formPage(`${info.inviter.displayName} invited you`, 'Finite is photos from friends, delivered once an hour. Likes only, no comments, no counts, and the feed ends.', accountFields(), 'Join Finite', async (d) => {
     const r = await api('POST', '/api/signup', { ...d, invite: code, tz });
     showRecovery(r.recoveryCode, () => { state.me = null; go('/'); });
   }, h('p', { class: 'small center muted', style: { marginTop: '16px' } }, 'You and ', info.inviter.displayName, ' will be friends right away.'));
@@ -318,7 +325,7 @@ function postCard(post, { label, detail } = {}) {
 // ---------- the feed ----------
 
 async function FeedPage() {
-  const f = await api('GET', '/api/feed');
+  const [f, t] = await Promise.all([api('GET', '/api/feed'), api('GET', '/api/today').catch(() => null)]);
   const postsTotal = f.items.filter((i) => i.post && i.kind !== 'memory').length;
   let seen = 0;
   const progress = h('div', { class: 'progress', 'aria-live': 'polite' });
@@ -332,6 +339,9 @@ async function FeedPage() {
     list.append(endCard('Finite is resting.', `Back at ${timeFmt(f.until)}. Sleep well.`, f));
     return page;
   }
+
+  // Nothing new since you last looked: Finite doesn't open at all, it just lets you go.
+  if (!f.items.length && f.state !== 'limit') return QuoteGate(f);
 
   const timers = new Map();
   const io = new IntersectionObserver((entries) => {
@@ -352,6 +362,9 @@ async function FeedPage() {
   }, { threshold: [0, 0.6] });
   const kind = (el) => el.dataset.kind;
   onLeave(() => io.disconnect());
+
+  const todayEl = TodayCard(t);
+  if (todayEl) list.append(h('div', { class: 'feed-today' }, todayEl));
 
   for (const it of f.items) {
     let el;
@@ -381,6 +394,152 @@ async function FeedPage() {
   return page;
 }
 
+// ---------- Today card ----------
+
+const fillAt = (text, at) => (at ? text.replace('{at}', timeFmt(at)) : text);
+
+/** Weather, sun, your next few things, three headlines. Same size every time, then it ends. */
+function TodayCard(t, { compact = false } = {}) {
+  if (!t || !t.show) return null;
+  if (!t.setUp && !t.headlines.length) {
+    return compact ? h('a', { class: 'card today-setup', href: '#/today' }, h('b', {}, 'Add your day here'),
+      h('span', { class: 'hint' }, ' Weather, your calendar and a few headlines, so the ideas fit your actual day.')) : null;
+  }
+  const w = t.weather;
+  const rows = [];
+  if (w || t.sun) {
+    rows.push(h('div', { class: 'today-wx' },
+      w ? h('div', {}, h('span', { class: 'today-temp' }, `${w.temp}°`), ' ', h('span', {}, w.text || '')) : null,
+      h('div', { class: 'hint' },
+        w && w.high != null ? `H ${w.high}° · L ${w.low}°` : '',
+        w?.rainAt ? ` · Rain likely around ${timeFmt(w.rainAt)}` : '',
+        t.sun?.sunset && t.sun.sunset > Date.now() ? `${w ? ' · ' : ''}Sunset ${timeFmt(t.sun.sunset)}`
+          : t.sun?.sunrise && t.sun.sunrise > Date.now() ? `${w ? ' · ' : ''}Sunrise ${timeFmt(t.sun.sunrise)}`
+          : t.sun?.polar === 'night' ? ' · No sunrise today' : '')));
+  }
+  if (t.events.length || t.reminders.length || t.calendar.error) {
+    rows.push(h('ul', { class: 'today-list' },
+      t.events.map((e) => h('li', {}, h('span', { class: 'when' }, e.allDay ? 'All day' : timeFmt(e.start)), h('span', {}, e.title))),
+      t.moreEvents ? h('li', { class: 'hint' }, h('span', { class: 'when' }, ''), `and ${t.moreEvents} more`) : null,
+      t.reminders.map((r) => h('li', {}, h('span', { class: 'when' }, '○'), h('span', {}, r))),
+      t.calendar.error ? h('li', { class: 'hint' }, t.calendar.error) : null));
+  } else if (t.calendar.connected) {
+    rows.push(h('p', { class: 'hint', style: { margin: '8px 0 0' } }, 'Nothing else on your calendar today.'));
+  }
+  if (t.headlines.length) {
+    rows.push(h('ul', { class: 'today-news' }, t.headlines.map((x) => h('li', {}, x.title, h('span', { class: 'hint' }, ` · ${x.source}`)))));
+  }
+  return h('section', { class: 'card today', 'aria-label': 'Today' },
+    h('div', { class: 'today-head' }, h('b', {}, 'Today'), h('span', { class: 'hint' }, t.place || ''),
+      h('a', { class: 'hint', href: '#/today', 'aria-label': 'Today card settings', style: { marginLeft: 'auto' } }, 'Edit')),
+    rows,
+    t.weather ? h('div', { class: 'today-credit' }, h('a', { href: 'https://open-meteo.com/', target: '_blank', rel: 'noopener' }, 'Weather by Open-Meteo')) : null);
+}
+
+async function TodaySetupPage() {
+  const s = await api('GET', '/api/today/settings');
+  const page = h('div', {}, topbar('Today card', { back: '/settings' }));
+  const body = h('div', { class: 'page' });
+  page.append(body);
+  const save = async (patch, msg) => { try { const r = await api('PUT', '/api/today/settings', patch); if (msg) toast(typeof msg === 'function' ? msg(r) : msg); render(); } catch (e) { toast(e.message); } };
+
+  put(body, h('p', { class: 'muted' }, 'One small card at the top of each delivery: weather, your next few things, three headlines. It never updates live and there’s no “more”. It also shapes the Instead ideas: rain means indoor ideas, a free evening means making a plan.'));
+
+  // Place
+  const qIn = h('input', { type: 'search', id: 'place', placeholder: 'Your town or city', autocomplete: 'off' });
+  const results = h('ul', { class: 'list' });
+  const find = async (e) => {
+    e.preventDefault();
+    try {
+      const r = await api('GET', `/api/today/places?q=${encodeURIComponent(qIn.value)}`);
+      results.replaceChildren(...(r.places.length ? r.places.map((p) => h('li', {}, h('span', { style: { flex: 1 } }, p.name, h('span', { class: 'hint' }, ` ${p.region}`)),
+        h('button', { class: 'btn', onclick: () => save({ place: p }, `Weather for ${p.name}.`) }, 'Use'))) : [h('li', { class: 'hint' }, 'No places found.')]));
+    } catch (x) { toast(x.message); }
+  };
+  put(body, h('h2', {}, 'Weather'),
+    s.place ? h('div', { class: 'row' }, h('span', { style: { flex: 1 } }, s.place.name), h('button', { class: 'btn ghost', onclick: () => save({ place: null }, 'Weather removed.') }, 'Remove')) : null,
+    h('form', { class: 'row', style: { flexWrap: 'nowrap', marginTop: '8px' }, onsubmit: find }, qIn, h('button', { class: 'btn', type: 'submit' }, 'Find')),
+    h('div', { class: 'hint' }, 'Just a town name, never GPS.'), results,
+    h('div', { class: 'seg', role: 'group', 'aria-label': 'Temperature unit', style: { marginTop: '10px' } },
+      ['c', 'f'].map((u) => h('button', { type: 'button', 'aria-pressed': String(s.unit === u), onclick: () => save({ unit: u }) }, u === 'c' ? '°C' : '°F'))));
+
+  // Calendar
+  const link = h('input', { type: 'url', id: 'ics', placeholder: 'https://… or webcal://…', autocomplete: 'off' });
+  const shortcutOut = h('div');
+  put(body, h('h2', {}, 'Calendar'),
+    h('h3', {}, 'Option 1: a private calendar link'),
+    s.calendarLink ? h('div', { class: 'row' }, h('span', { style: { flex: 1 } }, `Connected (${s.calendarLink})`), h('button', { class: 'btn ghost', onclick: () => save({ calendarLink: null }, 'Calendar link removed.') }, 'Remove')) : null,
+    h('ul', { class: 'muted small' },
+      h('li', {}, 'Google Calendar (on a computer): Settings → your calendar → “Secret address in iCal format”.'),
+      h('li', {}, 'Outlook: Settings → Calendar → Shared calendars → Publish a calendar → ICS link.'),
+      h('li', {}, 'iCloud: Calendar → share icon next to a calendar → Public Calendar → copy link. Anyone with that link can see that calendar.')),
+    h('form', { class: 'row', style: { flexWrap: 'nowrap' }, onsubmit: (e) => { e.preventDefault(); save({ calendarLink: link.value }, (r) => `Connected. ${r.eventsToday} thing${r.eventsToday === 1 ? '' : 's'} today.`); } },
+      link, h('button', { class: 'btn', type: 'submit' }, 'Connect')),
+    h('p', { class: 'hint' }, 'Finite reads it at most every 15 minutes and only shows today. The link stays on the server and is never shown again, not even to you.'),
+    h('h3', {}, 'Option 2: an iPhone Shortcut (today only)'),
+    h('p', { class: 'muted small' }, 'Sends just today’s events and reminders. Nothing older or later ever leaves your phone.', s.shortcutLastSent ? ` Last sent ${when(s.shortcutLastSent)}.` : ''),
+    h('ol', { class: 'muted small' },
+      h('li', {}, 'Shortcuts → + → “Find Calendar Events” where Start Date is today.'),
+      h('li', {}, 'Add “Repeat with Each”, and inside it a “Text” action: Start Date (formatted as Time, short), a space, then Title. After the loop, “Combine Text” with New Lines.'),
+      h('li', {}, 'Optional: do the same with “Find Reminders” (Due Date is today, not completed) and Title only.'),
+      h('li', {}, 'Add “Get Contents of URL”: the address below, Method POST, Header Authorization = Bearer + your key, Request Body JSON with “events” = the combined text (and “reminders”).'),
+      h('li', {}, 'Automation tab → Time of Day (e.g. 6:00) → run this Shortcut, so it happens every morning.')),
+    h('button', { class: 'btn', onclick: async () => {
+      const r = await api('POST', '/api/share-token', { name: 'Calendar shortcut' });
+      shortcutOut.replaceChildren(h('div', { class: 'card stack' },
+        h('div', {}, h('label', {}, 'Address'), h('div', { class: 'recovery', style: { fontSize: '.85rem', wordBreak: 'break-all' } }, r.todayEndpoint)),
+        h('div', {}, h('label', {}, 'Authorization header'), h('div', { class: 'recovery', style: { fontSize: '.8rem', wordBreak: 'break-all' } }, `Bearer ${r.token}`)),
+        h('p', { class: 'hint' }, 'Shown once. This key can only send today’s list and save links; it can’t read anything.')));
+    } }, 'Create a key'), shortcutOut);
+
+  // Headlines & show
+  const hl = h('input', { type: 'checkbox', id: 'hl', checked: s.headlines, onchange: (e) => save({ headlines: e.target.checked }) });
+  const show = h('input', { type: 'checkbox', id: 'showtoday', checked: s.show, onchange: (e) => save({ show: e.target.checked }) });
+  put(body, h('h2', {}, 'Headlines'),
+    h('div', { class: 'row' }, hl, h('label', { for: 'hl', style: { margin: 0, fontWeight: 400 } }, 'Three headlines from your Outside sources')),
+    h('p', { class: 'hint' }, h('a', { href: '#/outside/sources' }, 'Choose sources'), '. Titles only; reading them happens in Outside, inside its time limit.'),
+    h('h2', {}, 'Card'),
+    h('div', { class: 'row' }, show, h('label', { for: 'showtoday', style: { margin: 0, fontWeight: 400 } }, 'Show the Today card')));
+  return page;
+}
+
+// Short, well-sourced lines about attention and time. One per hour.
+const QUOTES = [
+  { q: 'How we spend our days is, of course, how we spend our lives.', by: 'Annie Dillard', src: 'The Writing Life' },
+  { q: 'Instructions for living a life: Pay attention. Be astonished. Tell about it.', by: 'Mary Oliver', src: '“Sometimes”' },
+  { q: 'Tell me, what is it you plan to do with your one wild and precious life?', by: 'Mary Oliver', src: '“The Summer Day”' },
+  { q: 'Almost everything will work again if you unplug it for a few minutes, including you.', by: 'Anne Lamott' },
+  { q: 'My experience is what I agree to attend to.', by: 'William James', src: 'The Principles of Psychology' },
+  { q: 'Attention is the rarest and purest form of generosity.', by: 'Simone Weil' },
+  { q: 'It is not that we have a short time to live, but that we waste a lot of it.', by: 'Seneca', src: 'On the Shortness of Life' },
+  { q: 'I went to the woods because I wished to live deliberately.', by: 'Henry David Thoreau', src: 'Walden' },
+  { q: 'Rest is not idleness, and to lie sometimes on the grass under trees on a summer’s day… is by no means a waste of time.', by: 'John Lubbock', src: 'The Use of Life' },
+  { q: 'The best way out is always through.', by: 'Robert Frost', src: '“A Servant to Servants”' },
+  { q: 'Life is what happens to us while we are making other plans.', by: 'Allen Saunders' },
+];
+
+function QuoteGate(f) {
+  const q = QUOTES[Math.floor(Date.now() / 3600_000) % QUOTES.length];
+  const next = f.nextDelivery ? timeFmt(f.nextDelivery) : null;
+  const page = h('main', { class: 'gate' });
+  page.dataset.bare = '1';
+  const leave = () => {
+    try { window.close(); } catch { /* only works for windows a script opened */ }
+    page.replaceChildren(h('div', { class: 'gate-in' },
+      h('div', { class: 'ring', 'aria-hidden': 'true' }),
+      h('p', { class: 'serif', style: { fontSize: '1.4rem' } }, 'Go well.'),
+      next ? h('p', { class: 'muted' }, `Friends’ next posts arrive at ${next}.`) : null));
+    page.querySelector('p').setAttribute('tabindex', '-1'); page.querySelector('p').focus();
+  };
+  page.append(h('div', { class: 'gate-in' },
+    h('p', { class: 'muted small' }, 'Nothing new since you last looked.', next ? ` Next delivery at ${next}.` : ''),
+    h('figure', {}, h('blockquote', {}, h('h1', {}, q.q)), h('figcaption', { class: 'muted' }, '— ', q.by, q.src ? `, ${q.src}` : '')),
+    h('button', { class: 'btn primary leave', onclick: leave }, 'Leave'),
+    h('nav', { class: 'gate-links small', 'aria-label': 'Other things' },
+      h('a', { href: '#/post' }, 'Post'), ' · ', h('a', { href: '#/instead' }, 'Instead'))));
+  return page;
+}
+
 function endCard(title, sub, f, caughtUp) {
   const facts = h('div', { class: 'facts small' });
   if (f.timeToday >= 60) facts.append(h('div', {}, `You spent ${mins(f.timeToday)} here today.`));
@@ -407,38 +566,38 @@ async function ComposePage(params) {
   page.append(body);
 
   if (insteadId && !insteadItem) {
-    body.append(h('h1', {}, 'That one’s from another day.'), h('a', { class: 'btn', href: '#/instead' }, 'Back to Instead'));
+    put(body, h('h1', {}, 'That one’s from another day.'), h('a', { class: 'btn', href: '#/instead' }, 'Back to Instead'));
     return page;
   }
   if (me.postedToday && !album && !insteadItem) {
     const albums = [...circles.mine.filter((c) => c.albumTitle).map((c) => ({ id: c.id, albumTitle: c.albumTitle })), ...circles.albums];
-    body.append(h('h1', {}, 'Today’s post is shared.'),
+    put(body, h('h1', {}, 'Today’s post is shared.'),
       h('p', { class: 'muted' }, 'One post a day keeps Finite small and every post intentional. Tomorrow’s is yours too.'),
       albums.length ? h('div', {}, h('h2', {}, 'Shared albums don’t count'), h('ul', { class: 'list' }, albums.map((a) => h('li', {}, h('a', { class: 'item', href: `#/post?album=${a.id}` }, a.albumTitle, h('span', { class: 'muted' }, 'Add →')))))) : null);
     return page;
   }
 
-  const photos = []; // { bmp, filter, adj, alt }
+  const photos = []; // { bmp, crop: { zoom, cx, cy } }
   let sel = 0;
   let aspect = '4:5';
   const fileInput = h('input', { type: 'file', accept: 'image/*', multiple: true, class: 'hidden' });
-  const stage = h('div', { class: 'editor-stage' });
-  const canvas = h('canvas');
-  stage.append(canvas);
+  const canvas = h('canvas', { 'aria-label': 'Crop preview. Drag to move the photo.' });
+  const stage = h('div', { class: 'editor-stage' }, canvas);
   const tray = h('div', { class: 'photo-tray' });
-  const filters = h('div', { class: 'strip', role: 'group', 'aria-label': 'Filters' });
-  const altInput = h('input', { type: 'text', placeholder: 'Describe this photo for people who can’t see it (optional)', maxLength: 300 });
-  const sliders = h('div', { class: 'stack' });
-  const caption = h('textarea', { placeholder: 'Write a caption…', maxLength: 280 });
+  const zoom = h('input', { type: 'range', min: 1, max: 4, step: 0.01, value: 1, 'aria-label': 'Zoom' });
+  const caption = h('textarea', { placeholder: 'Write a caption…', maxLength: 280, rows: 3, 'aria-label': 'Caption' });
   const count = h('div', { class: 'hint' }, '0/280');
   caption.addEventListener('input', () => { count.textContent = `${caption.value.length}/280`; });
-  const where = h('input', { type: 'text', placeholder: 'Add a place (optional, never GPS)', maxLength: 80 });
-  const audience = h('select', {}, h('option', { value: '' }, 'All friends'), circles.mine.map((c) => h('option', { value: c.id }, `${c.name} (${c.members.length})`)));
+  const audience = circles.mine.length && !album ? h('select', { 'aria-label': 'Who sees it' }, h('option', { value: '' }, 'All friends'), circles.mine.map((c) => h('option', { value: c.id }, c.name))) : null;
   const err = h('div', { class: 'error' });
   const bar = h('div', { class: 'progressbar hidden' }, h('i', { style: { width: '0%' } }));
   const share = h('button', { class: 'btn primary block', disabled: true }, album ? 'Add to album' : 'Share');
-  const aspectSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Crop' }, Object.keys(E.ASPECTS).map((k) =>
-    h('button', { type: 'button', 'aria-pressed': String(k === aspect), onclick: (e) => { aspect = k; [...aspectSeg.children].forEach((b) => b.setAttribute('aria-pressed', String(b === e.currentTarget))); draw(); } }, k)));
+  const aspectSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Crop shape' }, Object.keys(E.ASPECTS).map((k) =>
+    h('button', { type: 'button', 'aria-pressed': String(k === aspect), onclick: (e) => {
+      aspect = k; [...aspectSeg.children].forEach((b) => b.setAttribute('aria-pressed', String(b === e.currentTarget)));
+      for (const ph of photos) ph.crop = E.clampCrop(ph.bmp.width, ph.bmp.height, E.ASPECTS[aspect], ph.crop);
+      draw();
+    } }, k)));
 
   const empty = h('div', { class: 'center', style: { padding: '48px 0' } },
     h('h1', {}, insteadItem ? insteadItem.text : album ? 'Add to the album' : 'Today’s post'),
@@ -447,59 +606,65 @@ async function ComposePage(params) {
     h('button', { class: 'btn primary', onclick: () => fileInput.click() }, 'Choose photos'));
   const editor = h('div', { class: 'hidden' });
 
-  const p = () => E.params(E.FILTERS[photos[sel].filter], photos[sel].adj);
+  const cur = () => photos[sel];
   function draw() {
     if (!photos.length) return;
-    E.drawPreview(canvas, photos[sel].bmp, E.ASPECTS[aspect]);
-    canvas.style.filter = E.cssFilter(p());
-    stage.style.aspectRatio = aspect === 'Original' ? `${photos[sel].bmp.width} / ${photos[sel].bmp.height}` : aspect.replace(':', ' / ');
-    altInput.value = photos[sel].alt;
-    drawTray(); drawFilters(); drawSliders();
-  }
-  function thumbCanvas(bmp, filterCss) {
-    const c = h('canvas');
-    E.drawPreview(c, bmp, E.ASPECTS[aspect], 160);
-    c.style.filter = filterCss;
-    return c;
+    const ph = cur();
+    E.drawPreview(canvas, ph.bmp, E.ASPECTS[aspect], ph.crop);
+    stage.style.aspectRatio = aspect === 'Original' ? `${ph.bmp.width} / ${ph.bmp.height}` : aspect.replace(':', ' / ');
+    zoom.value = ph.crop.zoom;
+    drawTray();
   }
   function drawTray() {
-    tray.replaceChildren(...photos.map((ph, i) => h('div', { class: 't' + (i === sel ? ' sel' : '') },
-      h('button', { class: 'heart', style: { padding: 0 }, 'aria-label': `Edit photo ${i + 1}`, onclick: () => { sel = i; draw(); } }, thumbCanvas(ph.bmp, E.cssFilter(E.params(E.FILTERS[ph.filter], ph.adj))))),
-    ), photos.length < 10 ? h('button', { class: 'btn', style: { height: '90px', width: '72px', borderRadius: '8px' }, 'aria-label': 'Add photos', onclick: () => fileInput.click() }, '+') : null);
+    tray.replaceChildren(...photos.map((ph, i) => {
+      const c = h('canvas');
+      E.drawPreview(c, ph.bmp, E.ASPECTS[aspect], ph.crop, 160);
+      return h('div', { class: 't' + (i === sel ? ' sel' : '') },
+        h('button', { class: 'heart', style: { padding: 0 }, 'aria-label': `Photo ${i + 1}`, 'aria-pressed': String(i === sel), onclick: () => { sel = i; draw(); } }, c));
+    }), photos.length < 10 ? h('button', { class: 'btn', style: { height: '90px', width: '72px', borderRadius: '8px' }, 'aria-label': 'Add photos', onclick: () => fileInput.click() }, '+') : null);
   }
-  function drawFilters() {
-    filters.replaceChildren(...E.FILTERS.map((f, i) => h('button', { 'aria-pressed': String(photos[sel].filter === i), onclick: () => { photos[sel].filter = i; draw(); } },
-      (() => { const c = thumbCanvas(photos[sel].bmp, E.cssFilter(E.params(f, photos[sel].adj))); c.className = 'thumb'; return c; })(), h('div', { class: 'fname' }, f.name))));
-  }
-  function drawSliders() {
-    const adj = photos[sel].adj;
-    const s = (key, label, min, max, step, def) => {
-      const out = h('span', { class: 'muted' });
-      const fmt = (v) => key === 'warmth' ? `${Math.round(v * 100)}` : `${Math.round((v - 1) * 100)}`;
-      const r = h('input', { type: 'range', min, max, step, value: adj[key] ?? def, 'aria-label': label, oninput: (e) => {
-        adj[key] = Number(e.target.value); out.textContent = fmt(adj[key]); canvas.style.filter = E.cssFilter(p());
-      }, onchange: () => { drawTray(); drawFilters(); } });
-      out.textContent = fmt(adj[key] ?? def);
-      return h('div', { class: 'slider' }, h('span', {}, label), r, out);
-    };
-    sliders.replaceChildren(s('brightness', 'Brightness', 0.7, 1.3, 0.01, 1), s('contrast', 'Contrast', 0.7, 1.3, 0.01, 1), s('warmth', 'Warmth', 0, 0.5, 0.01, 0));
-  }
-  const move = (d) => { const j = sel + d; if (j < 0 || j >= photos.length) return; [photos[sel], photos[j]] = [photos[j], photos[sel]]; sel = j; draw(); };
-  const order = h('div', { class: 'row' },
-    h('button', { class: 'btn', onclick: () => move(-1), 'aria-label': 'Move photo left' }, '←'),
-    h('button', { class: 'btn', onclick: () => move(1), 'aria-label': 'Move photo right' }, '→'),
-    h('button', { class: 'btn danger', onclick: () => { photos.splice(sel, 1); sel = Math.max(0, sel - 1); if (!photos.length) { editor.classList.add('hidden'); empty.classList.remove('hidden'); share.disabled = true; } else draw(); } }, 'Remove'),
-    h('span', { style: { flex: 1 } }), aspectSeg);
-  altInput.addEventListener('input', () => { photos[sel].alt = altInput.value; });
+  const setCrop = (next) => { const ph = cur(); ph.crop = E.clampCrop(ph.bmp.width, ph.bmp.height, E.ASPECTS[aspect], next); E.drawPreview(canvas, ph.bmp, E.ASPECTS[aspect], ph.crop); };
+  zoom.addEventListener('input', () => setCrop({ ...cur().crop, zoom: Number(zoom.value) }));
+  zoom.addEventListener('change', drawTray);
+
+  // Drag to move, pinch (or scroll) to zoom.
+  const pts = new Map();
+  let pinch = null;
+  stage.addEventListener('pointerdown', (e) => { if (!photos.length) return; stage.setPointerCapture(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); });
+  stage.addEventListener('pointermove', (e) => {
+    const last = pts.get(e.pointerId); if (!last) return;
+    const ph = cur();
+    if (pts.size === 1) {
+      const r = E.cropRect(ph.bmp.width, ph.bmp.height, E.ASPECTS[aspect], ph.crop);
+      const k = r.sw / canvas.getBoundingClientRect().width;
+      setCrop({ ...ph.crop, cx: ph.crop.cx - ((e.clientX - last.x) * k) / ph.bmp.width, cy: ph.crop.cy - ((e.clientY - last.y) * k) / ph.bmp.height });
+    }
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 2) {
+      const [a, b] = [...pts.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinch) setCrop({ ...ph.crop, zoom: Math.min(4, Math.max(1, ph.crop.zoom * (d / pinch))) });
+      pinch = d; zoom.value = cur().crop.zoom;
+    }
+  });
+  const up = (e) => { pts.delete(e.pointerId); if (pts.size < 2) pinch = null; if (!pts.size) drawTray(); };
+  stage.addEventListener('pointerup', up); stage.addEventListener('pointercancel', up);
+  stage.addEventListener('wheel', (e) => { if (!photos.length) return; e.preventDefault(); setCrop({ ...cur().crop, zoom: Math.min(4, Math.max(1, cur().crop.zoom * (e.deltaY < 0 ? 1.06 : 1 / 1.06))) }); zoom.value = cur().crop.zoom; }, { passive: false });
+
+  const remove = h('button', { class: 'btn ghost danger', onclick: () => {
+    photos.splice(sel, 1); sel = Math.max(0, sel - 1);
+    if (!photos.length) { editor.classList.add('hidden'); empty.classList.remove('hidden'); share.disabled = true; } else draw();
+  } }, 'Remove photo');
 
   fileInput.addEventListener('change', async () => {
     const files = [...fileInput.files].slice(0, 10 - photos.length);
     fileInput.value = '';
+    const first = photos.length;
     for (const f of files) {
-      try { photos.push({ bmp: await E.loadBitmap(f), filter: 0, adj: {}, alt: '' }); }
+      try { photos.push({ bmp: await E.loadBitmap(f), crop: { zoom: 1, cx: 0.5, cy: 0.5 } }); }
       catch { toast(`Couldn’t open ${f.name}`); }
     }
-    if (photos.length) { empty.classList.add('hidden'); editor.classList.remove('hidden'); share.disabled = false; sel = photos.length - files.length >= 0 ? sel : 0; draw(); }
+    if (photos.length) { empty.classList.add('hidden'); editor.classList.remove('hidden'); share.disabled = false; if (photos.length > first) sel = first; draw(); }
   });
 
   share.addEventListener('click', async () => {
@@ -507,24 +672,25 @@ async function ComposePage(params) {
     try {
       const uploaded = [];
       for (let i = 0; i < photos.length; i++) {
-        const out = await E.render(photos[i].bmp, { aspect: E.ASPECTS[aspect], p: E.params(E.FILTERS[photos[i].filter], photos[i].adj) });
-        const up = await uploadBlob(out.blob);
-        uploaded.push({ uploadId: up.id, alt: photos[i].alt });
+        const out = await E.render(photos[i].bmp, { aspect: E.ASPECTS[aspect], crop: photos[i].crop });
+        const upl = await uploadBlob(out.blob);
+        uploaded.push({ uploadId: upl.id });
         bar.firstChild.style.width = `${Math.round(((i + 1) / photos.length) * 100)}%`;
       }
-      const r = await api('POST', '/api/posts', { caption: caption.value, location: where.value, circleId: audience.value || null, albumCircleId: album ? Number(albumId) : null, insteadDoneId: insteadItem ? insteadItem.id : null, photos: uploaded });
+      const r = await api('POST', '/api/posts', { caption: caption.value, circleId: audience?.value || null, albumCircleId: album ? Number(albumId) : null, insteadDoneId: insteadItem ? insteadItem.id : null, photos: uploaded });
       toast(r.deliversAt ? `Shared. It arrives with the ${timeFmt(r.deliversAt)} delivery.` : 'Shared.');
       go(insteadItem ? '/instead' : album ? `/album/${albumId}` : '/you');
     } catch (e) { err.textContent = e.message; share.disabled = false; }
   });
 
-  editor.append(stage, tray, order, h('h3', {}, 'Filter'), filters, h('h3', {}, 'Adjust'), sliders,
-    h('div', { class: 'field', style: { marginTop: '14px' } }, h('label', {}, 'Alt text'), altInput),
-    h('div', { class: 'field' }, h('label', {}, 'Caption'), caption, count),
-    h('div', { class: 'field' }, h('label', {}, 'Place'), where),
-    album ? null : h('div', { class: 'field' }, h('label', {}, 'Who sees it'), audience, h('div', { class: 'hint' }, 'Circle names are private to you.')),
+  editor.append(stage,
+    h('div', { class: 'cropbar' }, aspectSeg, h('label', { class: 'zoom' }, h('span', { class: 'hint' }, 'Zoom'), zoom)),
+    h('p', { class: 'hint center', style: { margin: '6px 0 0' } }, 'Drag the photo to choose what’s in the frame.'),
+    tray, remove,
+    h('div', { class: 'field', style: { marginTop: '14px' } }, caption, count),
+    audience ? h('div', { class: 'field' }, audience) : null,
     err, bar, h('div', { style: { height: '10px' } }), share);
-  body.append(fileInput, empty, editor);
+  put(body, fileInput, empty, editor);
   return page;
 }
 
@@ -547,26 +713,26 @@ async function ProfilePage(username, self) {
         state.me = null; render();
       } catch (x) { toast(x.message); }
     } });
-    body.append(pick);
+    put(body, pick);
     av.style.cursor = 'pointer'; av.title = 'Change photo'; av.addEventListener('click', () => pick.click());
   }
-  body.append(h('div', { class: 'profile-head' }, av, h('div', {},
+  put(body, h('div', { class: 'profile-head' }, av, h('div', {},
     h('h1', {}, u.displayName), h('div', { class: 'muted small' }, '@', u.username),
     u.bio ? h('p', {}, u.bio) : null,
     !self && data.friendsSince ? h('div', { class: 'muted small' }, `Friends since ${new Date(data.friendsSince).toLocaleDateString([], { month: 'long', year: 'numeric' })}`) : null)));
 
   if (self) {
-    body.append(h('div', { class: 'row', style: { marginBottom: '16px' } },
+    put(body, h('div', { class: 'row', style: { marginBottom: '16px' } },
       h('button', { class: 'btn primary', onclick: invite }, 'Invite a friend'),
       h('a', { class: 'btn', href: '#/import' }, 'Bring your photos'),
       h('a', { class: 'btn ghost', href: '#/circles' }, 'Circles')));
-    body.append(await macCard());
+    put(body, await macCard());
   } else {
-    body.append(h('p', { class: 'muted small' }, 'Opening a post you haven’t seen counts toward today’s limit.'));
+    put(body, h('p', { class: 'muted small' }, 'Opening a post you haven’t seen counts toward today’s limit.'));
   }
 
-  if (!data.posts.length) body.append(h('p', { class: 'muted center', style: { padding: '30px 0' } }, self ? 'Your posts will live here. Share today’s, or bring your old photos from Instagram or Facebook.' : 'Nothing here yet.'));
-  body.append(h('div', { class: 'grid' }, data.posts.map((p) => h('a', { href: `#/p/${p.id}`, class: p.seen ? '' : 'unseen', 'aria-label': `Post from ${new Date(p.date).toLocaleDateString()}` },
+  if (!data.posts.length) put(body, h('p', { class: 'muted center', style: { padding: '30px 0' } }, self ? 'Your posts will live here. Share today’s, or bring your old photos from Instagram or Facebook.' : 'Nothing here yet.'));
+  put(body, h('div', { class: 'grid' }, data.posts.map((p) => h('a', { href: `#/p/${p.id}`, class: p.seen ? '' : 'unseen', 'aria-label': `Post from ${new Date(p.date).toLocaleDateString()}` },
     p.cover ? h('img', { src: p.cover, alt: '', loading: 'lazy' }) : null, p.count > 1 ? h('span', { class: 'multi' }) : null,
     p.imported ? h('span', { class: 'old' }, new Date(p.date).getFullYear()) : null))));
   return page;
@@ -575,7 +741,7 @@ async function ProfilePage(username, self) {
 async function invite() {
   try {
     const r = await api('POST', '/api/invites');
-    const text = `Join me on Finite: photos from friends, delivered twice a day. No comments, no endless feed.`;
+    const text = `Join me on Finite: photos from friends, delivered once an hour. No comments, no endless feed.`;
     if (navigator.share) await navigator.share({ title: 'Finite', text, url: r.url }).catch(() => {});
     else { await navigator.clipboard?.writeText(r.url); toast('Invite link copied. It works once, for 14 days.'); }
   } catch (e) { toast(e.message); }
@@ -632,7 +798,7 @@ async function SettingsPage() {
   const [bm, bd] = (me.user.birthday || '-').split('-');
   const month = h('select', { 'aria-label': 'Birthday month' }, h('option', { value: '' }, 'Month'), Array.from({ length: 12 }, (_, i) => h('option', { value: String(i + 1).padStart(2, '0'), selected: bm === String(i + 1).padStart(2, '0') }, new Date(2000, i, 1).toLocaleString([], { month: 'long' }))));
   const day = h('select', { 'aria-label': 'Birthday day' }, h('option', { value: '' }, 'Day'), Array.from({ length: 31 }, (_, i) => h('option', { value: String(i + 1).padStart(2, '0'), selected: bd === String(i + 1).padStart(2, '0') }, i + 1)));
-  body.append(h('h1', {}, 'Settings'), h('h2', {}, 'Profile'),
+  put(body, h('h1', {}, 'Settings'), h('h2', {}, 'Profile'),
     h('div', { class: 'field' }, h('label', {}, 'Name'), name), h('div', { class: 'field' }, h('label', {}, 'Bio'), bio),
     h('div', { class: 'field' }, h('label', {}, 'Birthday'), h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, month, day), h('div', { class: 'hint' }, 'Optional. Friends get a nudge to text you. No year, no wall posts.')),
     h('button', { class: 'btn', onclick: async () => {
@@ -641,21 +807,15 @@ async function SettingsPage() {
     } }, 'Save profile'));
 
   // Rhythm
-  const times = s.deliveries.map((m) => h('input', { type: 'time', value: minToTime(m), step: 900 }));
-  const timesBox = h('div', { class: 'stack' }, times);
-  const addTime = h('button', { class: 'btn ghost', onclick: () => { if (timesBox.children.length < 3) timesBox.append(h('input', { type: 'time', value: '12:00', step: 900 })); } }, '+ Add a delivery');
   const limit = h('input', { type: 'number', min: 1, max: 200, value: s.dailyLimit });
   const bedOn = h('input', { type: 'checkbox', checked: !!s.bedtime, id: 'bedon' });
   const bedStart = h('input', { type: 'time', value: minToTime(s.bedtime?.start ?? 1380) });
   const bedEnd = h('input', { type: 'time', value: minToTime(s.bedtime?.end ?? 360) });
   const outMin = h('input', { type: 'number', min: 0, max: 120, value: s.outsideMinutes });
-  body.append(h('h2', {}, 'Rhythm'),
+  put(body, h('h2', {}, 'Rhythm'),
     h('p', { class: 'muted small' }, 'Stricter changes apply right away. Looser ones start tomorrow, the same rule as Longform.'),
     h('div', { class: 'card stack' },
-      h('label', {}, 'Deliveries'), h('div', { class: 'hint' }, 'When friends’ new posts arrive. 1 to 3 a day.'), timesBox,
-      h('div', { class: 'row' }, addTime, h('button', { class: 'btn ghost', onclick: () => { if (timesBox.children.length > 1) timesBox.lastChild.remove(); } }, '− Remove one'),
-        h('button', { class: 'btn', onclick: () => saveSetting('deliveries', [...timesBox.children].map((i) => timeToMin(i.value))) }, 'Save')),
-      pendingNote('deliveries', (v) => v.map(minToTime).join(', '))),
+      h('label', {}, 'Deliveries'), h('div', { class: 'hint' }, 'Friends’ new posts arrive every hour, on the hour. In between, Finite has nothing new to show you, so it doesn’t try.')),
     h('div', { class: 'card stack', style: { marginTop: '12px' } },
       h('label', {}, 'Daily limit'), h('div', { class: 'hint' }, 'Posts you can view per day, counted on the server.'),
       h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, limit, h('button', { class: 'btn', onclick: () => saveSetting('dailyLimit', Number(limit.value)) }, 'Save')),
@@ -671,9 +831,10 @@ async function SettingsPage() {
       pendingNote('outsideMinutes', (v) => `${v} min`)));
 
   const link = (href, label, sub) => h('li', {}, h('a', { class: 'item', href }, h('div', {}, h('div', {}, label), sub ? h('div', { class: 'hint' }, sub) : null), h('span', { class: 'muted' }, '→')));
-  body.append(h('h2', {}, 'Everything else'), h('ul', { class: 'list' },
+  put(body, h('h2', {}, 'Everything else'), h('ul', { class: 'list' },
     link('#/friends', 'Friends'), link('#/circles', 'Circles & shared albums', 'Choose who sees each post'),
     link('#/import', 'Bring your photos', 'Import from Instagram or Facebook'),
+    link('#/today', 'Today card', 'Weather, calendar and headlines at the top of each delivery'),
     link('#/mac', 'Link your Mac', 'Pair Longform, the blocker'),
     link('#/share-setup', 'Save from your phone', 'Share links from any app into Outside'),
     link('#/outside/sources', 'Outside sources'),
@@ -681,13 +842,13 @@ async function SettingsPage() {
 
   if (me.user.isAdmin) {
     const who = h('input', { type: 'text', placeholder: 'username', autocapitalize: 'none' });
-    body.append(h('h2', {}, 'Admin'), h('div', { class: 'card stack' }, h('label', {}, 'Password reset link for a friend'), h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, who,
+    put(body, h('h2', {}, 'Admin'), h('div', { class: 'card stack' }, h('label', {}, 'Password reset link for a friend'), h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, who,
       h('button', { class: 'btn', onclick: async () => {
         try { const r = await api('POST', '/api/admin/reset-link', { username: who.value }); await navigator.clipboard?.writeText(r.url); toast('Reset link copied. It works once, for 24 hours.'); }
         catch (e) { toast(e.message); }
       } }, 'Copy link'))));
   }
-  body.append(h('div', { style: { marginTop: '28px' } }, h('button', { class: 'btn danger', onclick: async () => { await api('POST', '/api/logout'); state.me = null; go('/welcome'); } }, 'Log out')),
+  put(body, h('div', { style: { marginTop: '28px' } }, h('button', { class: 'btn danger', onclick: async () => { await api('POST', '/api/logout'); state.me = null; go('/welcome'); } }, 'Log out')),
     h('p', { class: 'hint' }, `Time zone: ${me.user.tz}`));
   return page;
 }
@@ -742,15 +903,18 @@ async function InsteadPage(params) {
       document.querySelectorAll('.toast').forEach((t) => t.remove());
       const t = h('div', { class: 'toast', role: 'status' }, 'Nice. That counts. ',
         h('a', { href: `#/post?instead=${r.done.id}`, style: { color: 'inherit', fontWeight: 600 } }, 'Add a photo'));
-      document.body.append(t);
+      document.put(body, t);
       setTimeout(() => t.remove(), 6000);
       setTimeout(render, 450);
     } catch (e) { toast(e.message); }
   };
 
+  const todayEl = TodayCard(d.today, { compact: true });
+  if (todayEl) put(body, todayEl);
+
   // Today, in numbers
   const max = Math.max(1, ...st.week.map((w) => Math.max(w.done, w.reaches || 0)));
-  body.append(h('section', { class: 'card statcard' },
+  put(body, h('section', { class: 'card statcard' },
     h('div', { class: 'stats' },
       h('div', {}, h('div', { class: 'num' }, st.today.done), h('div', { class: 'hint' }, st.today.done === 1 ? 'thing instead today' : 'things instead today')),
       h('div', {}, h('div', { class: 'num' }, st.today.minutes), h('div', { class: 'hint' }, 'minutes of real life')),
@@ -766,7 +930,7 @@ async function InsteadPage(params) {
     h('div', { class: 'hint', style: { marginTop: '6px' } }, `This week: ${st.totals.done} ${st.totals.done === 1 ? 'thing' : 'things'}, ${dur(st.totals.minutes)}${st.totals.reaches !== null ? `, ${st.totals.reaches} reaches` : ''}. Since you started: ${st.allTime.n}.`)));
 
   // What friends are doing instead
-  body.append(h('h2', {}, 'What friends are doing instead'),
+  put(body, h('h2', {}, 'What friends are doing instead'),
     d.friends.length ? h('ul', { class: 'list activity' }, d.friends.map((x) => h('li', {},
       avatar(x.user, 36),
       h('div', { style: { flex: 1 } },
@@ -776,11 +940,12 @@ async function InsteadPage(params) {
       h('p', { class: 'muted' }, 'When friends tick off something they did instead of scrolling, it shows up here.'));
 
   // Right now
-  body.append(h('h2', {}, 'Right now, you could…'),
+  put(body, h('h2', {}, 'Right now, you could…'),
+    d.note ? h('p', { class: 'hint', style: { marginTop: '-6px' } }, fillAt(d.note.text, d.note.at)) : null,
     h('div', { class: 'ideas' }, d.ideas.map((i) => {
       const card = h('article', { class: 'idea' },
         h('div', { class: 'meta' }, h('span', { class: 'pill' }, i.kindName), h('span', { class: 'hint' }, dur(i.minutes))),
-        h('p', {}, i.text));
+        h('p', {}, fillAt(i.text, i.at)), i.why ? h('div', { class: 'hint', style: { marginTop: '-8px', marginBottom: '12px' } }, i.why) : null);
       card.append(h('button', { class: 'btn primary', onclick: () => did({ ideaId: i.id }, card) }, 'I did this'));
       return card;
     })),
@@ -806,17 +971,17 @@ async function InsteadPage(params) {
     }
   };
   showMine(false);
-  body.append(h('h2', {}, 'Your own list'), mineBox);
+  put(body, h('h2', {}, 'Your own list'), mineBox);
 
   // Log anything
   const what = h('input', { type: 'text', id: 'didwhat', placeholder: 'Something else you did', maxLength: 120 });
   const kind = h('select', { id: 'didkind', 'aria-label': 'Kind' }, Object.entries(KIND_NAMES).map(([k, v]) => h('option', { value: k }, v)));
   const mins = h('input', { type: 'number', id: 'didmins', min: 0, max: 600, value: 15, 'aria-label': 'Minutes', style: { width: '90px' } });
-  body.append(h('form', { class: 'stack', style: { marginTop: '18px' }, onsubmit: (e) => { e.preventDefault(); if (what.value.trim()) did({ text: what.value, kind: kind.value, minutes: Number(mins.value) }); } },
+  put(body, h('form', { class: 'stack', style: { marginTop: '18px' }, onsubmit: (e) => { e.preventDefault(); if (what.value.trim()) did({ text: what.value, kind: kind.value, minutes: Number(mins.value) }); } },
     what, h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, kind, mins, h('span', { class: 'hint' }, 'min'), h('button', { class: 'btn', type: 'submit' }, 'Log it'))));
 
   if (d.done.length) {
-    body.append(h('h2', {}, 'Done today'), h('ul', { class: 'list compact' }, d.done.map((x) => h('li', {},
+    put(body, h('h2', {}, 'Done today'), h('ul', { class: 'list compact' }, d.done.map((x) => h('li', {},
       h('span', { class: 'pill' }, KIND_NAMES[x.kind] || x.kind), h('span', { style: { flex: '1 1 55%' } }, x.text),
       x.hasPhoto ? h('span', { class: 'hint' }, 'photo shared') : h('a', { class: 'btn', href: `#/post?instead=${x.id}` }, 'Add photo'),
       h('button', { class: 'btn ghost', 'aria-label': 'Undo', onclick: async () => { await api('DELETE', `/api/instead/done/${x.id}`); render(); } }, 'Undo')))));
@@ -829,7 +994,7 @@ async function InsteadPage(params) {
   const pad = (n) => String(n).padStart(2, '0');
   const pwhen = h('input', { type: 'datetime-local', id: 'planwhen', value: `${soon.getFullYear()}-${pad(soon.getMonth() + 1)}-${pad(soon.getDate())}T${pad(soon.getHours())}:00` });
   const perr = h('div', { class: 'error' });
-  body.append(h('h2', {}, 'Plans with friends'),
+  put(body, h('h2', {}, 'Plans with friends'),
     d.plans.length ? h('ul', { class: 'list plans' }, d.plans.map((p) => h('li', {},
       avatar(p.author, 36),
       h('div', { style: { flex: 1 } },
@@ -848,7 +1013,7 @@ async function InsteadPage(params) {
     await api('PUT', '/api/instead/share', { share: e.target.checked });
     toast(e.target.checked ? 'Friends can see what you do instead.' : 'What you do instead is now just for you.');
   } });
-  body.append(h('div', { class: 'row', style: { marginTop: '24px' } }, share, h('label', { for: 'shareinstead', style: { margin: 0, fontWeight: 400 } }, 'Friends can see what I do instead')),
+  put(body, h('div', { class: 'row', style: { marginTop: '24px' } }, share, h('label', { for: 'shareinstead', style: { margin: 0, fontWeight: 400 } }, 'Friends can see what I do instead')),
     h('section', { class: 'endcard', style: { minHeight: 'auto', padding: '48px 0 24px' } }, h('div', {},
       h('div', { class: 'ring', 'aria-hidden': 'true' }), h('h1', {}, 'That’s everything.'), h('p', { class: 'muted' }, 'Pick one and put the phone down.'))));
   return page;
@@ -973,7 +1138,7 @@ async function OutsidePage() {
   const page = h('div', {}, topbar('Outside', { right: h('a', { class: 'btn ghost', href: '#/outside/sources' }, 'Sources') }));
   const body = h('div', { class: 'page' });
   page.append(body);
-  const closed = (title, sub, extra) => { body.append(h('section', { class: 'endcard', style: { minHeight: '60dvh' } }, h('div', {}, h('div', { class: 'ring' }), h('h1', {}, title), h('p', { class: 'muted' }, sub), extra))); return page; };
+  const closed = (title, sub, extra) => { put(body, h('section', { class: 'endcard', style: { minHeight: '60dvh' } }, h('div', {}, h('div', { class: 'ring' }), h('h1', {}, title), h('p', { class: 'muted' }, sub), extra))); return page; };
   if (o.state === 'friends-first') return closed('Friends first.', `${o.friendsLeft} post${o.friendsLeft === 1 ? ' is' : 's are'} waiting from your friends. Outside opens once you’re caught up.`, h('a', { class: 'btn primary', href: '#/' }, 'See them'));
   if (o.state === 'timeup') return closed('That’s Outside for today.', `You used your ${Math.round(o.limitSec / 60)} minutes. The world will keep.`);
   if (o.state === 'bedtime') return closed('Resting.', 'Outside opens again in the morning.');
@@ -988,19 +1153,19 @@ async function OutsidePage() {
   const sync = (e) => { remaining = e.detail.remaining; paint(); if (e.detail.timeUp) render(); };
   document.addEventListener('outside-time', sync);
   onLeave(() => { clearInterval(t); document.removeEventListener('outside-time', sync); });
-  body.append(left, tb);
+  put(body, left, tb);
 
   const markSeen = (id) => api('POST', '/api/outside/seen', { itemId: id }).catch(() => {});
   const io = new IntersectionObserver((ens) => { for (const en of ens) if (en.isIntersecting) { const id = Number(en.target.dataset.item); setTimeout(() => markSeen(id), 1500); io.unobserve(en.target); } }, { threshold: 0.8 });
   onLeave(() => io.disconnect());
 
   if (o.saved.length) {
-    body.append(h('h2', { style: { marginTop: 0 } }, 'Saved'), h('div', { class: 'card', style: { marginBottom: '22px' } }, o.saved.map((s) => h('div', { class: 'item' },
+    put(body, h('h2', { style: { marginTop: 0 } }, 'Saved'), h('div', { class: 'card', style: { marginBottom: '22px' } }, o.saved.map((s) => h('div', { class: 'item' },
       h('a', { href: s.url, target: '_blank', rel: 'noopener noreferrer', style: { textDecoration: 'none' } }, h('div', { class: 't' }, s.title), h('div', { class: 'd' }, new URL(s.url).hostname, ' · saved ', when(s.savedAt))),
       h('button', { class: 'btn ghost small', style: { padding: '4px 0' }, onclick: async (e) => { await api('POST', `/api/outside/saved/${s.id}/read`); e.target.closest('.item').remove(); } }, 'Done')))));
   }
   for (const g of o.groups) {
-    body.append(h('section', { class: 'source' }, h('h3', {}, g.source.title), h('div', { class: 'card', style: { padding: '0 16px' } }, g.items.map((it) => {
+    put(body, h('section', { class: 'source' }, h('h3', {}, g.source.title), h('div', { class: 'card', style: { padding: '0 16px' } }, g.items.map((it) => {
       const a = h('a', { class: 'item', href: it.link || '#', target: '_blank', rel: 'noopener noreferrer', onclick: () => markSeen(it.id) },
         h('div', { class: 't' }, it.title), it.summary ? h('div', { class: 's' }, it.summary) : null, it.publishedAt ? h('div', { class: 'd' }, when(it.publishedAt)) : null);
       a.dataset.item = it.id; io.observe(a);
@@ -1008,12 +1173,12 @@ async function OutsidePage() {
     }))));
   }
   if (o.state === 'empty') {
-    body.append(h('section', { class: 'endcard', style: { minHeight: '40dvh' } }, h('div', {}, h('div', { class: 'ring' }),
+    put(body, h('section', { class: 'endcard', style: { minHeight: '40dvh' } }, h('div', {}, h('div', { class: 'ring' }),
       h('h1', {}, o.sourceCount ? 'That’s everything.' : 'Bring the outside in, briefly.'),
       h('p', { class: 'muted' }, o.sourceCount ? `New items arrive with the ${o.nextDelivery ? timeFmt(o.nextDelivery) : 'next'} delivery.` : 'Add a few sources you trust: news, a blog, a newsletter, a YouTube channel. They arrive with your deliveries, text first, inside a daily time limit.'),
       h('a', { class: 'btn', href: '#/outside/sources' }, o.sourceCount ? 'Manage sources' : 'Add sources'))));
   } else {
-    body.append(h('p', { class: 'muted center small', style: { padding: '24px 0' } }, 'That’s everything from your sources until the next delivery.'));
+    put(body, h('p', { class: 'muted center small', style: { padding: '24px 0' } }, 'That’s everything from your sources until the next delivery.'));
   }
   return page;
 }
@@ -1047,7 +1212,7 @@ async function SourcesPage() {
 function ImportPage() {
   const body = h('div', { class: 'page' });
   const file = h('input', { type: 'file', accept: '.zip,application/zip', class: 'hidden' });
-  body.append(h('h1', {}, 'Bring your photos'),
+  put(body, h('h1', {}, 'Bring your photos'),
     h('p', {}, 'Your years of photos can come with you. Import posts from Instagram or Facebook to your profile and Memories.'),
     h('p', { class: 'muted small' }, 'Imported posts never go into friends’ feeds, so importing can’t flood anyone. The ZIP is read here on your device; only the photos you choose are uploaded, re-encoded without location data. Videos are skipped (Finite is photos only).'),
     h('div', { class: 'card stack', style: { margin: '16px 0' } },
@@ -1057,7 +1222,7 @@ function ImportPage() {
       h('div', { class: 'small muted' }, 'You’ll get an email from Meta with a ZIP. Pick it below.')),
     h('button', { class: 'btn primary', onclick: () => file.click() }, 'Choose ZIP file'), file);
   const results = h('div');
-  body.append(results);
+  put(body, results);
 
   file.addEventListener('change', async () => {
     const f = file.files[0]; if (!f) return;
@@ -1142,7 +1307,7 @@ function AboutPage() {
       li('No like counts or follower counts', 'Only you see who liked your post. Nothing to compare.'),
       li('No algorithm, explore page or ads', 'Your friends, in the order they posted, then it ends.'),
       li('No video, Reels or Stories', 'Autoplay and countdowns are the hook. Photos only.'),
-      li('No push notifications', 'Deliveries twice a day are the only rhythm.'),
+      li('No push notifications', 'Hourly deliveries are the only rhythm. Between them, Finite shows a quote and a Leave button.'),
       li('No hashtags or suggested friends', 'Finite doesn’t grow by pulling strangers in.'),
       li('No streaks', 'Missing a day should feel like nothing, because it is.')),
     h('h2', {}, 'Privacy'),
