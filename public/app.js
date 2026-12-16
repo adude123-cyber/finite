@@ -25,6 +25,7 @@ const ICONS = {
   post: '<rect x="3.5" y="3.5" width="17" height="17" rx="5" stroke="currentColor" stroke-width="1.8" fill="none"/><path d="M12 8v8M8 12h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
   you: '<circle cx="12" cy="8.5" r="3.8" stroke="currentColor" stroke-width="1.8" fill="none"/><path d="M4.5 20c1.2-3.6 4-5.4 7.5-5.4s6.3 1.8 7.5 5.4" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/>',
   heart: '<path d="M12 20.5s-7.5-4.6-9.3-9.2C1.4 7.9 3.6 4.5 7 4.5c2 0 3.4 1.1 5 3 1.6-1.9 3-3 5-3 3.4 0 5.6 3.4 4.3 6.8-1.8 4.6-9.3 9.2-9.3 9.2z"/>',
+  instead: '<circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.8" fill="none"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
   back: '<path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
 };
 function icon(name) {
@@ -97,7 +98,7 @@ function tabbar() {
   const r = route();
   const tab = (href, label, ic, cls) => h('a', { href: '#' + href, class: cls, 'aria-current': (href === '/' ? r === '/' : r.startsWith(href)) ? 'page' : null }, icon(ic), label);
   return h('div', { class: 'tabbar' }, h('nav', { 'aria-label': 'Main' },
-    tab('/', 'Feed', 'feed'), tab('/outside', 'Outside', 'outside'), tab('/post', 'Post', 'post', 'post-btn'), tab('/you', 'You', 'you')));
+    tab('/', 'Friends', 'feed'), tab('/instead', 'Instead', 'instead'), tab('/post', 'Post', 'post', 'post-btn'), tab('/outside', 'Outside', 'outside'), tab('/you', 'You', 'you')));
 }
 
 function topbar(title, { back, right } = {}) {
@@ -132,7 +133,8 @@ async function render() {
   try {
     switch (a) {
       case '': view = await FeedPage(); break;
-      case 'welcome': view = WelcomePage(); break;
+      case 'welcome': view = await WelcomePage(); break;
+      case 'instead': view = await InsteadPage(new URLSearchParams(r.split('?')[1] || '')); break;
       case 'login': view = LoginPage(); break;
       case 'signup': view = SignupPage(); break;
       case 'join': view = await JoinPage(b); break;
@@ -172,16 +174,20 @@ setInterval(() => {
 
 // ---------- welcome & accounts (no email anywhere) ----------
 
-function WelcomePage() {
+async function WelcomePage() {
+  const st = await api('GET', '/api/state').catch(() => ({}));
   return h('div', { class: 'welcome' },
     h('div', { class: 'brand', style: { marginBottom: '24px' } }, 'Finite'),
-    h('h1', {}, 'Photos from friends.', h('br'), 'Then you’re done.'),
+    h('h1', {}, 'Less scrolling.', h('br'), 'More living.'),
     h('div', { class: 'points' },
-      h('div', {}, '· New posts arrive twice a day, like mail.'),
+      h('div', {}, '· Ideas for what to do instead, right now.'),
+      h('div', {}, '· Plans with friends, and their photos twice a day.'),
       h('div', {}, '· Likes are private. No comments, no counts.'),
       h('div', {}, '· The feed ends. That’s the point.')),
-    h('a', { class: 'btn primary block', href: '#/login' }, 'Log in'),
-    h('p', { class: 'muted small center', style: { marginTop: '16px' } }, 'Finite is invite-only. Ask a friend for a link.'));
+    st.openSignup || st.setupNeeded ? h('a', { class: 'btn primary block', href: '#/signup', style: { marginBottom: '10px' } }, 'Create an account') : null,
+    h('a', { class: `btn block${st.openSignup || st.setupNeeded ? '' : ' primary'}`, href: '#/login' }, 'Log in'),
+    st.openSignup ? h('p', { class: 'muted small center', style: { marginTop: '16px' } }, 'No email needed.') :
+      h('p', { class: 'muted small center', style: { marginTop: '16px' } }, 'This Finite is invite-only. Ask a friend for a link.'));
 }
 
 function formPage(title, sub, fields, submitLabel, onSubmit, footer) {
@@ -226,10 +232,10 @@ function accountFields() {
 }
 
 function SignupPage() {
-  return formPage('Start your Finite', 'You’re the first one here, so this account runs the place. Then invite the people you actually want to see.', accountFields(), 'Create account', async (d) => {
+  return formPage('Make an account', 'A username and a password. No email, no phone number.', accountFields(), 'Create account', async (d) => {
     const r = await api('POST', '/api/signup', { ...d, tz });
-    showRecovery(r.recoveryCode, () => { state.me = null; go('/you'); });
-  });
+    showRecovery(r.recoveryCode, () => { state.me = null; go('/instead'); });
+  }, h('p', { class: 'small center', style: { marginTop: '16px' } }, h('a', { href: '#/login' }, 'I already have an account')));
 }
 
 async function JoinPage(code) {
@@ -295,6 +301,7 @@ function postCard(post, { label, detail } = {}) {
   if (post.album) meta.push(`in ${post.album}`);
   return h('article', { class: 'post', 'data-id': post.id },
     label ? h('div', { class: 'label-row' }, h('span', { class: 'pill' }, label)) : null,
+    post.instead ? h('div', { class: 'label-row' }, h('span', { class: 'pill instead' }, 'Instead of scrolling: ', post.instead)) : null,
     h('header', {}, h('a', { class: 'who row', href: `#/u/${encodeURIComponent(post.author.username)}`, style: { gap: '10px', flexWrap: 'nowrap' } },
       avatar(post.author, 36), h('div', {}, h('div', { class: 'name' }, post.author.displayName), h('div', { class: 'meta' }, meta.join(' · '))))),
     carousel, dots,
@@ -381,22 +388,29 @@ function endCard(title, sub, f, caughtUp) {
   return h('section', { class: 'endcard' }, h('div', {},
     h('div', { class: 'ring', 'aria-hidden': 'true' }),
     h('h1', {}, title), h('p', { class: 'muted' }, sub), facts,
-    caughtUp ? h('div', { class: 'row', style: { justifyContent: 'center', marginTop: '22px' } },
-      h('a', { class: 'btn', href: '#/outside' }, 'Outside'), h('a', { class: 'btn ghost', href: '#/post' }, 'Share today’s post')) : null));
+    h('div', { class: 'row', style: { justifyContent: 'center', marginTop: '22px' } },
+      h('a', { class: 'btn primary', href: '#/instead' }, 'Find something to do'),
+      caughtUp ? h('a', { class: 'btn ghost', href: '#/post' }, 'Share today’s post') : null)));
 }
 
 // ---------- composer ----------
 
 async function ComposePage(params) {
   const albumId = params.get('album');
+  const insteadId = params.get('instead');
+  const insteadItem = insteadId ? (await api('GET', '/api/instead')).done.find((x) => String(x.id) === insteadId) : null;
   const me = state.me = await api('GET', '/api/me');
   const circles = await api('GET', '/api/circles');
   const album = albumId ? circles.albums.find((a) => String(a.id) === albumId) || circles.mine.find((c) => String(c.id) === albumId && c.albumTitle) : null;
-  const page = h('div', {}, topbar(album ? `Add to ${album.albumTitle}` : 'New post', { back: album ? `/album/${albumId}` : '/' }));
+  const page = h('div', {}, topbar(insteadItem ? 'Show what you did' : album ? `Add to ${album.albumTitle}` : 'New post', { back: insteadItem ? '/instead' : album ? `/album/${albumId}` : '/' }));
   const body = h('div', { class: 'page', style: { paddingTop: '12px' } });
   page.append(body);
 
-  if (me.postedToday && !album) {
+  if (insteadId && !insteadItem) {
+    body.append(h('h1', {}, 'That one’s from another day.'), h('a', { class: 'btn', href: '#/instead' }, 'Back to Instead'));
+    return page;
+  }
+  if (me.postedToday && !album && !insteadItem) {
     const albums = [...circles.mine.filter((c) => c.albumTitle).map((c) => ({ id: c.id, albumTitle: c.albumTitle })), ...circles.albums];
     body.append(h('h1', {}, 'Today’s post is shared.'),
       h('p', { class: 'muted' }, 'One post a day keeps Finite small and every post intentional. Tomorrow’s is yours too.'),
@@ -427,8 +441,9 @@ async function ComposePage(params) {
     h('button', { type: 'button', 'aria-pressed': String(k === aspect), onclick: (e) => { aspect = k; [...aspectSeg.children].forEach((b) => b.setAttribute('aria-pressed', String(b === e.currentTarget))); draw(); } }, k)));
 
   const empty = h('div', { class: 'center', style: { padding: '48px 0' } },
-    h('h1', {}, album ? 'Add to the album' : 'Today’s post'),
-    h('p', { class: 'muted' }, album ? 'Additions arrive with the next delivery and don’t count as your daily post.' : 'One a day, up to 10 photos. It arrives with your friends’ next delivery.'),
+    h('h1', {}, insteadItem ? insteadItem.text : album ? 'Add to the album' : 'Today’s post'),
+    h('p', { class: 'muted' }, insteadItem ? 'Show friends what you did instead of scrolling. It arrives with the next delivery and doesn’t use your daily post.' :
+      album ? 'Additions arrive with the next delivery and don’t count as your daily post.' : 'One a day, up to 10 photos. It arrives with your friends’ next delivery.'),
     h('button', { class: 'btn primary', onclick: () => fileInput.click() }, 'Choose photos'));
   const editor = h('div', { class: 'hidden' });
 
@@ -497,9 +512,9 @@ async function ComposePage(params) {
         uploaded.push({ uploadId: up.id, alt: photos[i].alt });
         bar.firstChild.style.width = `${Math.round(((i + 1) / photos.length) * 100)}%`;
       }
-      const r = await api('POST', '/api/posts', { caption: caption.value, location: where.value, circleId: audience.value || null, albumCircleId: album ? Number(albumId) : null, photos: uploaded });
+      const r = await api('POST', '/api/posts', { caption: caption.value, location: where.value, circleId: audience.value || null, albumCircleId: album ? Number(albumId) : null, insteadDoneId: insteadItem ? insteadItem.id : null, photos: uploaded });
       toast(r.deliversAt ? `Shared. It arrives with the ${timeFmt(r.deliversAt)} delivery.` : 'Shared.');
-      go(album ? `/album/${albumId}` : '/you');
+      go(insteadItem ? '/instead' : album ? `/album/${albumId}` : '/you');
     } catch (e) { err.textContent = e.message; share.disabled = false; }
   });
 
@@ -678,13 +693,165 @@ async function SettingsPage() {
 }
 
 async function FriendsPage() {
-  const friends = await api('GET', '/api/friends');
+  const [friends, reqs] = await Promise.all([api('GET', '/api/friends'), api('GET', '/api/friends/requests')]);
+  const who = h('input', { type: 'text', id: 'addfriend', placeholder: 'Their username', autocapitalize: 'none', autocomplete: 'off' });
+  const err = h('div', { class: 'error' });
+  const person = (f, ...actions) => h('li', {}, avatar(f, 40),
+    h('a', { href: `#/u/${encodeURIComponent(f.username)}`, style: { flex: 1, textDecoration: 'none' } }, h('div', {}, f.displayName), h('div', { class: 'hint' }, '@', f.username)), ...actions);
   return h('div', {}, topbar('Friends', { back: '/settings' }), h('div', { class: 'page' },
-    h('button', { class: 'btn primary', onclick: invite, style: { marginBottom: '16px' } }, 'Invite a friend'),
-    friends.length ? h('ul', { class: 'list' }, friends.map((f) => h('li', {},
-      avatar(f, 40), h('a', { href: `#/u/${encodeURIComponent(f.username)}`, style: { flex: 1, textDecoration: 'none' } }, h('div', {}, f.displayName), h('div', { class: 'hint' }, '@', f.username)),
-      h('button', { class: 'btn ghost danger', onclick: async () => { if (confirm(`Remove ${f.displayName}? You’ll stop seeing each other’s posts.`)) { await api('DELETE', `/api/friends/${f.id}`); render(); } } }, 'Remove')))) :
-      h('p', { class: 'muted' }, 'No friends yet. Invite the people you’d actually call.')));
+    h('form', { class: 'row', style: { flexWrap: 'nowrap' }, onsubmit: async (e) => {
+      e.preventDefault(); err.textContent = '';
+      try { const r = await api('POST', '/api/friends/request', { username: who.value }); toast(r.status === 'friends' ? 'You’re friends now.' : 'Request sent.'); render(); }
+      catch (x) { err.textContent = x.message; }
+    } }, who, h('button', { class: 'btn primary', type: 'submit' }, 'Add')), err,
+    h('button', { class: 'btn ghost', onclick: invite, style: { margin: '8px 0 16px' } }, 'Or send an invite link'),
+    reqs.incoming.length ? h('div', {}, h('h2', {}, 'Wants to be friends'), h('ul', { class: 'list' }, reqs.incoming.map((f) => person(f,
+      h('button', { class: 'btn primary', onclick: async () => { await api('POST', `/api/friends/requests/${f.id}/accept`); render(); } }, 'Accept'),
+      h('button', { class: 'btn ghost', onclick: async () => { await api('DELETE', `/api/friends/requests/${f.id}`); render(); } }, 'Ignore'))))) : null,
+    h('h2', {}, 'Friends'),
+    friends.length ? h('ul', { class: 'list' }, friends.map((f) => person(f,
+      h('button', { class: 'btn ghost danger', onclick: async () => { if (confirm(`Remove ${f.displayName}? You’ll stop seeing each other’s posts and plans.`)) { await api('DELETE', `/api/friends/${f.id}`); render(); } } }, 'Remove')))) :
+      h('p', { class: 'muted' }, 'No friends yet. Add the people you’d actually call.'),
+    reqs.outgoing.length ? h('div', {}, h('h2', {}, 'Waiting for them'), h('ul', { class: 'list' }, reqs.outgoing.map((f) => person(f,
+      h('button', { class: 'btn ghost', onclick: async () => { await api('DELETE', `/api/friends/requests/${f.id}`); render(); } }, 'Cancel'))))) : null));
+}
+
+// ---------- Instead ----------
+
+const KIND_NAMES = { move: 'Move', make: 'Make', read: 'Read', people: 'People', outside: 'Outside', rest: 'Rest', learn: 'Learn' };
+const dur = (m) => (m ? (m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}` : `${m} min`) : 'any time');
+function planTime(t) {
+  const d = new Date(t), n = new Date();
+  const days = Math.round((new Date(d.toDateString()) - new Date(n.toDateString())) / 86400000);
+  const day = days === 0 ? 'Today' : days === 1 ? 'Tomorrow' : d.toLocaleDateString([], { weekday: 'long', month: days > 6 ? 'short' : undefined, day: days > 6 ? 'numeric' : undefined });
+  return `${day}, ${timeFmt(t)}`;
+}
+const dayLetter = (d) => new Date(`${d}T12:00:00`).toLocaleDateString([], { weekday: 'narrow' });
+
+async function InsteadPage(params) {
+  const shuffle = Number(params.get('shuffle')) || 0;
+  const d = await api('GET', `/api/instead${shuffle ? `?shuffle=${shuffle}` : ''}`);
+  const st = d.stats;
+  const page = h('div', {}, topbar('Instead'));
+  const body = h('div', { class: 'page' });
+  page.append(body);
+  const did = async (payload, el) => {
+    try {
+      const r = await api('POST', '/api/instead/done', payload);
+      if (el) el.classList.add('did');
+      document.querySelectorAll('.toast').forEach((t) => t.remove());
+      const t = h('div', { class: 'toast', role: 'status' }, 'Nice. That counts. ',
+        h('a', { href: `#/post?instead=${r.done.id}`, style: { color: 'inherit', fontWeight: 600 } }, 'Add a photo'));
+      document.body.append(t);
+      setTimeout(() => t.remove(), 6000);
+      setTimeout(render, 450);
+    } catch (e) { toast(e.message); }
+  };
+
+  // Today, in numbers
+  const max = Math.max(1, ...st.week.map((w) => Math.max(w.done, w.reaches || 0)));
+  body.append(h('section', { class: 'card statcard' },
+    h('div', { class: 'stats' },
+      h('div', {}, h('div', { class: 'num' }, st.today.done), h('div', { class: 'hint' }, st.today.done === 1 ? 'thing instead today' : 'things instead today')),
+      h('div', {}, h('div', { class: 'num' }, st.today.minutes), h('div', { class: 'hint' }, 'minutes of real life')),
+      st.macLinked ? h('div', {}, h('div', { class: 'num' }, st.today.reaches ?? 0), h('div', { class: 'hint' }, st.today.intervalSec ? `reaches · every ${Math.round(st.today.intervalSec / 60)} min` : 'reaches on your Mac')) : null),
+    h('div', { class: 'week', 'aria-label': 'Last 7 days: things done instead' + (st.macLinked ? ' and reaches on your Mac' : '') },
+      st.week.map((w) => h('div', { class: 'col', title: `${w.day}: ${w.done} done${w.reaches !== null ? `, ${w.reaches} reaches` : ''}` },
+        h('div', { class: 'pair' },
+          h('i', { class: 'done', style: { height: `${(w.done / max) * 100}%` } }),
+          st.macLinked ? h('i', { class: 'reach', style: { height: `${((w.reaches || 0) / max) * 100}%` } }) : null),
+        h('span', {}, dayLetter(w.day))))),
+    h('div', { class: 'legend hint' }, h('span', {}, h('i', { class: 'done' }), 'done instead'),
+      st.macLinked ? h('span', {}, h('i', { class: 'reach' }), 'reaches for a feed') : h('a', { href: '#/mac' }, 'Link Longform to see your reaches here')),
+    h('div', { class: 'hint', style: { marginTop: '6px' } }, `This week: ${st.totals.done} ${st.totals.done === 1 ? 'thing' : 'things'}, ${dur(st.totals.minutes)}${st.totals.reaches !== null ? `, ${st.totals.reaches} reaches` : ''}. Since you started: ${st.allTime.n}.`)));
+
+  // What friends are doing instead
+  body.append(h('h2', {}, 'What friends are doing instead'),
+    d.friends.length ? h('ul', { class: 'list activity' }, d.friends.map((x) => h('li', {},
+      avatar(x.user, 36),
+      h('div', { style: { flex: 1 } },
+        h('div', {}, h('b', {}, x.user.displayName), ' ', x.text.charAt(0).toLowerCase() + x.text.slice(1)),
+        h('div', { class: 'hint' }, KIND_NAMES[x.kind] || x.kind, x.minutes ? ` · ${dur(x.minutes)}` : '', ' · ', when(x.at), x.hasPhoto ? ' · photo arrives with the next delivery' : '')),
+      h('button', { class: 'btn ghost', 'aria-label': `Do this too: ${x.text}`, onclick: () => did({ text: x.text, kind: x.kind, minutes: x.minutes }) }, 'Me too')))) :
+      h('p', { class: 'muted' }, 'When friends tick off something they did instead of scrolling, it shows up here.'));
+
+  // Right now
+  body.append(h('h2', {}, 'Right now, you could…'),
+    h('div', { class: 'ideas' }, d.ideas.map((i) => {
+      const card = h('article', { class: 'idea' },
+        h('div', { class: 'meta' }, h('span', { class: 'pill' }, i.kindName), h('span', { class: 'hint' }, dur(i.minutes))),
+        h('p', {}, i.text));
+      card.append(h('button', { class: 'btn primary', onclick: () => did({ ideaId: i.id }, card) }, 'I did this'));
+      return card;
+    })),
+    d.shufflesLeft > 0 ? h('a', { class: 'btn ghost', href: `#/instead?shuffle=${d.shuffle + 1}` }, `Show me others (${d.shufflesLeft} left)`) :
+      h('p', { class: 'hint' }, 'That’s all the shuffles for now. Pick one.'));
+
+  // Your own list
+  const mineBox = h('div');
+  const showMine = (editing) => {
+    if (!editing) {
+      mineBox.replaceChildren(
+        d.mine.length ? h('ul', { class: 'list' }, d.mine.map((t) => h('li', {}, h('span', { style: { flex: 1 } }, t),
+          h('button', { class: 'btn', onclick: (e) => did({ text: t, kind: 'make', minutes: 0 }, e.target.closest('li')) }, 'Did it')))) :
+          h('p', { class: 'muted' }, 'Write the things you’d rather be doing. They show up here and on your Mac when you reach for a feed.'),
+        h('button', { class: 'btn ghost', onclick: () => showMine(true) }, d.mine.length ? 'Edit list' : 'Write your list'));
+    } else {
+      const ta = h('textarea', { id: 'mine', rows: 5, placeholder: 'One per line, e.g.\nPractice guitar\nCall grandma' });
+      ta.value = d.mine.join('\n');
+      mineBox.replaceChildren(ta, h('div', { class: 'row', style: { marginTop: '8px' } },
+        h('button', { class: 'btn primary', onclick: async () => { const r = await api('PUT', '/api/instead/mine', { items: ta.value.split('\n') }); d.mine = r.mine; showMine(false); } }, 'Save'),
+        h('button', { class: 'btn ghost', onclick: () => showMine(false) }, 'Cancel')));
+      ta.focus();
+    }
+  };
+  showMine(false);
+  body.append(h('h2', {}, 'Your own list'), mineBox);
+
+  // Log anything
+  const what = h('input', { type: 'text', id: 'didwhat', placeholder: 'Something else you did', maxLength: 120 });
+  const kind = h('select', { id: 'didkind', 'aria-label': 'Kind' }, Object.entries(KIND_NAMES).map(([k, v]) => h('option', { value: k }, v)));
+  const mins = h('input', { type: 'number', id: 'didmins', min: 0, max: 600, value: 15, 'aria-label': 'Minutes', style: { width: '90px' } });
+  body.append(h('form', { class: 'stack', style: { marginTop: '18px' }, onsubmit: (e) => { e.preventDefault(); if (what.value.trim()) did({ text: what.value, kind: kind.value, minutes: Number(mins.value) }); } },
+    what, h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, kind, mins, h('span', { class: 'hint' }, 'min'), h('button', { class: 'btn', type: 'submit' }, 'Log it'))));
+
+  if (d.done.length) {
+    body.append(h('h2', {}, 'Done today'), h('ul', { class: 'list compact' }, d.done.map((x) => h('li', {},
+      h('span', { class: 'pill' }, KIND_NAMES[x.kind] || x.kind), h('span', { style: { flex: '1 1 55%' } }, x.text),
+      x.hasPhoto ? h('span', { class: 'hint' }, 'photo shared') : h('a', { class: 'btn', href: `#/post?instead=${x.id}` }, 'Add photo'),
+      h('button', { class: 'btn ghost', 'aria-label': 'Undo', onclick: async () => { await api('DELETE', `/api/instead/done/${x.id}`); render(); } }, 'Undo')))));
+  }
+
+  // Plans with friends
+  const ptext = h('input', { type: 'text', id: 'plantext', placeholder: 'Walk by the river, anyone?', maxLength: 140 });
+  const pplace = h('input', { type: 'text', id: 'planplace', placeholder: 'Where (optional)', maxLength: 80 });
+  const soon = new Date(Date.now() + 2 * 3600_000); soon.setMinutes(0, 0, 0);
+  const pad = (n) => String(n).padStart(2, '0');
+  const pwhen = h('input', { type: 'datetime-local', id: 'planwhen', value: `${soon.getFullYear()}-${pad(soon.getMonth() + 1)}-${pad(soon.getDate())}T${pad(soon.getHours())}:00` });
+  const perr = h('div', { class: 'error' });
+  body.append(h('h2', {}, 'Plans with friends'),
+    d.plans.length ? h('ul', { class: 'list plans' }, d.plans.map((p) => h('li', {},
+      avatar(p.author, 36),
+      h('div', { style: { flex: 1 } },
+        h('div', {}, h('b', {}, p.mine ? 'You' : p.author.displayName), ': ', p.text),
+        h('div', { class: 'hint' }, planTime(p.startsAt), p.place ? ` · ${p.place}` : ''),
+        p.going.length ? h('div', { class: 'hint' }, 'Going: ', p.going.map((g) => g.displayName).join(', ')) : null),
+      p.mine ? h('button', { class: 'btn ghost danger', onclick: async () => { await api('DELETE', `/api/plans/${p.id}`); render(); } }, 'Cancel') :
+        h('button', { class: `btn${p.imIn ? '' : ' primary'}`, 'aria-pressed': String(p.imIn), onclick: async () => { await api('POST', `/api/plans/${p.id}/join`, { in: !p.imIn }); render(); } }, p.imIn ? 'I’m in ✓' : 'I’m in')))) :
+      h('p', { class: 'muted' }, 'No plans yet. The best thing to do instead is usually with someone.'),
+    h('form', { class: 'card stack', style: { marginTop: '12px' }, onsubmit: async (e) => {
+      e.preventDefault(); perr.textContent = '';
+      try { await api('POST', '/api/plans', { text: ptext.value, place: pplace.value, startsAt: new Date(pwhen.value).toISOString() }); toast('Your friends will see it here.'); render(); }
+      catch (x) { perr.textContent = x.message; }
+    } }, h('label', { for: 'plantext' }, 'Make a plan'), ptext, pplace, pwhen, perr, h('button', { class: 'btn primary', type: 'submit' }, 'Share with friends')));
+  const share = h('input', { type: 'checkbox', id: 'shareinstead', checked: d.share, onchange: async (e) => {
+    await api('PUT', '/api/instead/share', { share: e.target.checked });
+    toast(e.target.checked ? 'Friends can see what you do instead.' : 'What you do instead is now just for you.');
+  } });
+  body.append(h('div', { class: 'row', style: { marginTop: '24px' } }, share, h('label', { for: 'shareinstead', style: { margin: 0, fontWeight: 400 } }, 'Friends can see what I do instead')),
+    h('section', { class: 'endcard', style: { minHeight: 'auto', padding: '48px 0 24px' } }, h('div', {},
+      h('div', { class: 'ring', 'aria-hidden': 'true' }), h('h1', {}, 'That’s everything.'), h('p', { class: 'muted' }, 'Pick one and put the phone down.'))));
+  return page;
 }
 
 async function CirclesPage() {

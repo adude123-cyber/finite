@@ -10,7 +10,13 @@ const host = process.env.HOST || '0.0.0.0';
 const offset = process.env.FINITE_NOW ? Date.parse(process.env.FINITE_NOW) - Date.now() : 0;
 const now = () => new Date(Date.now() + offset);
 
-const app = createApp({ dataDir, now, allowPrivateFetch: process.env.FINITE_ALLOW_PRIVATE_FETCH === '1' });
+const app = createApp({
+  dataDir, now,
+  allowPrivateFetch: process.env.FINITE_ALLOW_PRIVATE_FETCH === '1',
+  // Anyone can make an account and add friends by username. Set FINITE_INVITE_ONLY=1 for a private Finite.
+  openSignup: process.env.FINITE_INVITE_ONLY !== '1',
+  downloadURL: process.env.FINITE_DOWNLOAD_URL || null,
+});
 const server = http.createServer((req, res) => app.handle(req, res));
 server.listen(port, host, () => {
   console.log(`Finite on http://localhost:${port}  (data: ${dataDir}${offset ? `, clock: ${now().toISOString()}` : ''})`);

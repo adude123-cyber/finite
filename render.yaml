@@ -1,0 +1,21 @@
+# One-click deploy on Render (render.com): New → Blueprint → pick this repo.
+# A persistent disk keeps the database and photos across deploys (paid plan needed for disks).
+services:
+  - type: web
+    name: finite
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/state
+    envVars:
+      - key: DATA_DIR
+        value: /data
+      - key: FINITE_INVITE_ONLY
+        value: "0"
+      # Optional: where the website's "Download" button points (e.g. a GitHub release asset).
+      # If unset, put Longform.zip in /data/downloads/ and Finite serves it itself.
+      - key: FINITE_DOWNLOAD_URL
+        sync: false
+    disk:
+      name: finite-data
+      mountPath: /data
+      sizeGB: 1

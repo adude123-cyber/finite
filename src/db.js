@@ -66,7 +66,8 @@ export function open(dataDir) {
       imported INTEGER NOT NULL DEFAULT 0,
       taken_at INTEGER,            -- original date for imports
       local_day TEXT NOT NULL,     -- poster's local day, for one-post-a-day
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      instead_text TEXT            -- set when the post shows something done instead of scrolling
     );
     CREATE INDEX IF NOT EXISTS posts_user ON posts(user_id, created_at);
     CREATE INDEX IF NOT EXISTS posts_created ON posts(created_at);
@@ -182,7 +183,53 @@ export function open(dataDir) {
       saved_at INTEGER NOT NULL,
       read_at INTEGER
     );
+    CREATE TABLE IF NOT EXISTS instead_done (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      idea_id TEXT,
+      text TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      minutes INTEGER NOT NULL DEFAULT 0,
+      local_day TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      post_id INTEGER REFERENCES posts(id) ON DELETE SET NULL
+    );
+    CREATE INDEX IF NOT EXISTS instead_done_user ON instead_done (user_id, local_day);
+    CREATE TABLE IF NOT EXISTS instead_mine (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      idx INTEGER NOT NULL,
+      text TEXT NOT NULL,
+      PRIMARY KEY (user_id, idx)
+    );
+    CREATE TABLE IF NOT EXISTS plans (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      text TEXT NOT NULL,
+      place TEXT NOT NULL DEFAULT '',
+      starts_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS plan_joins (
+      plan_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (plan_id, user_id)
+    );
+    CREATE TABLE IF NOT EXISTS instead_prefs (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      share INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE IF NOT EXISTS friend_requests (
+      from_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      to_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (from_id, to_id)
+    );
   `);
+  // Additive migrations for databases made by earlier versions.
+  const cols = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
+  if (!cols('posts').includes('instead_text')) db.exec('ALTER TABLE posts ADD COLUMN instead_text TEXT');
+  if (!cols('instead_done').includes('post_id')) db.exec('ALTER TABLE instead_done ADD COLUMN post_id INTEGER REFERENCES posts(id) ON DELETE SET NULL');
   return db;
 }
 

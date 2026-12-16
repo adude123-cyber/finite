@@ -5,6 +5,7 @@ import { open, tx } from './db.js';
 import * as R from './rules.js';
 import * as A from './auth.js';
 import * as F from './feeds.js';
+import * as I from './ideas.js';
 
 const DAY = 86400_000;
 const SESSION_DAYS = 90;
@@ -45,7 +46,7 @@ export function inspectJpeg(buf) {
 
 // ---------- app ----------
 
-export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch = false, log = console.log } = {}) {
+export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch = false, openSignup = false, downloadURL = null, log = console.log } = {}) {
   const db = open(dataDir);
   const photoDir = path.join(dataDir, 'photos');
   const publicDir = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'public');
@@ -107,6 +108,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       createdAt: p.created_at, takenAt: p.taken_at, imported: !!p.imported,
       likedByMe: !!q('SELECT 1 FROM likes WHERE post_id = ? AND user_id = ?').get(p.id, viewerId),
       mine: p.user_id === viewerId,
+      instead: p.instead_text || null,
     };
     if (p.album_circle_id) dto.album = q('SELECT album_title FROM circles WHERE id = ?').get(p.album_circle_id)?.album_title;
     if (p.user_id === viewerId) {
@@ -337,7 +339,193 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     routes.push({ method, re, keys, fn, auth: opts.auth ?? 'session' });
   };
 
-  route('GET', '/api/state', { auth: 'none' }, () => ({ setupNeeded: !q('SELECT 1 FROM users LIMIT 1').get() }));
+
+  // ---------- friend requests (open sign-up) ----------
+
+  function befriend(a, b) {
+    q('INSERT OR IGNORE INTO friendships VALUES (?, ?, ?)').run(a, b, ms());
+    q('INSERT OR IGNORE INTO friendships VALUES (?, ?, ?)').run(b, a, ms());
+    q('DELETE FROM friend_requests WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)').run(a, b, b, a);
+  }
+
+  route('POST', '/api/friends/request', async ({ req, u }) => {
+    if (!limiter.allow(`freq:${u.id}`, 50, DAY)) throw new HttpError(429, 'That’s a lot of requests for one day.');
+    const b = await json(req);
+    const name = str(b.username, 24, 'Username').replace(/^@/, '');
+    const other = q('SELECT * FROM users WHERE username = ? COLLATE NOCASE').get(name);
+    if (!other || other.id === u.id) throw bad('No one by that username.');
+    if (isFriend(u.id, other.id)) return { status: 'friends' };
+    if (q('SELECT 1 FROM friend_requests WHERE from_id = ? AND to_id = ?').get(other.id, u.id)) {
+      tx(db, () => befriend(u.id, other.id));
+      return { status: 'friends' };
+    }
+    q('INSERT OR IGNORE INTO friend_requests VALUES (?, ?, ?)').run(u.id, other.id, ms());
+    return { status: 'requested' };
+  });
+
+  route('GET', '/api/friends/requests', ({ u }) => ({
+    incoming: q('SELECT u.* FROM friend_requests r JOIN users u ON u.id = r.from_id WHERE r.to_id = ? ORDER BY r.created_at DESC').all(u.id).map((x) => userDTO(x, u.id)),
+    outgoing: q('SELECT u.* FROM friend_requests r JOIN users u ON u.id = r.to_id WHERE r.from_id = ? ORDER BY r.created_at DESC').all(u.id).map((x) => userDTO(x, u.id)),
+  }));
+
+  route('POST', '/api/friends/requests/:id/accept', ({ u, params }) => {
+    const from = Number(params.id);
+    if (!q('SELECT 1 FROM friend_requests WHERE from_id = ? AND to_id = ?').get(from, u.id)) throw bad('That request is gone.');
+    tx(db, () => befriend(u.id, from));
+    return { ok: true };
+  });
+
+  route('DELETE', '/api/friends/requests/:id', ({ u, params }) => {
+    const other = Number(params.id);
+    q('DELETE FROM friend_requests WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)').run(other, u.id, u.id, other);
+    return { ok: true };
+  });
+
+  // ---------- Instead: things to do besides scrolling ----------
+
+  const MAX_MINE = 8;
+  const MAX_SHUFFLES = 3;
+  const doneDTO = (d) => ({ id: d.id, ideaId: d.idea_id, text: d.text, kind: d.kind, minutes: d.minutes, at: d.created_at, hasPhoto: !!d.post_id });
+
+  function weekDays(u) {
+    const out = [];
+    for (let i = 6; i >= 0; i--) out.push(R.today(new Date(ms() - i * DAY), u.tz));
+    return out;
+  }
+
+  function insteadStats(u) {
+    const days = weekDays(u);
+    const done = q('SELECT local_day AS day, COUNT(*) AS n, SUM(minutes) AS m FROM instead_done WHERE user_id = ? AND local_day >= ? GROUP BY local_day').all(u.id, days[0]);
+    const mac = q('SELECT date, reaches, interval_sec AS intervalSec FROM mac_days WHERE user_id = ? AND date >= ?').all(u.id, days[0]);
+    const macLinked = !!q("SELECT 1 FROM devices WHERE user_id = ? AND kind = 'mac'").get(u.id);
+    const by = (rows, k) => Object.fromEntries(rows.map((r) => [r[k], r]));
+    const d = by(done, 'day'), m = by(mac, 'date');
+    const week = days.map((day) => ({ day, done: d[day]?.n || 0, minutes: d[day]?.m || 0, reaches: m[day]?.reaches ?? null, intervalSec: m[day]?.intervalSec ?? null }));
+    const t = week.at(-1);
+    return {
+      macLinked,
+      today: { done: t.done, minutes: t.minutes, reaches: t.reaches, intervalSec: t.intervalSec },
+      week,
+      totals: { done: week.reduce((a, x) => a + x.done, 0), minutes: week.reduce((a, x) => a + x.minutes, 0), reaches: macLinked ? week.reduce((a, x) => a + (x.reaches || 0), 0) : null },
+      allTime: q('SELECT COUNT(*) AS n, COALESCE(SUM(minutes), 0) AS m FROM instead_done WHERE user_id = ?').get(u.id),
+    };
+  }
+
+  function plansFor(u) {
+    const since = ms() - 3 * 3600_000;
+    const rows = q(`SELECT p.* FROM plans p WHERE p.starts_at >= ? AND (p.user_id = ? OR EXISTS (SELECT 1 FROM friendships f WHERE f.user_id = ? AND f.friend_id = p.user_id))
+                    ORDER BY p.starts_at LIMIT 20`).all(since, u.id, u.id);
+    return rows.map((p) => {
+      const joins = q('SELECT u.* FROM plan_joins j JOIN users u ON u.id = j.user_id WHERE j.plan_id = ? ORDER BY j.created_at').all(p.id);
+      return {
+        id: p.id, text: p.text, place: p.place, startsAt: p.starts_at, author: userDTO(userById(p.user_id), u.id), mine: p.user_id === u.id,
+        going: joins.map((x) => userDTO(x, u.id)), imIn: joins.some((x) => x.id === u.id),
+      };
+    });
+  }
+
+  function suggestions(u, shuffle) {
+    const day = today(u);
+    const doneToday = q('SELECT idea_id FROM instead_done WHERE user_id = ? AND local_day = ? AND idea_id IS NOT NULL').all(u.id, day).map((r) => r.idea_id);
+    return I.pick({ userId: u.id, day, hour: R.local(now(), u.tz).hh, shuffle, doneToday }).map((i) => ({ ...i, kindName: I.KINDS[i.kind] }));
+  }
+
+  const sharesInstead = (uid) => (q('SELECT share FROM instead_prefs WHERE user_id = ?').get(uid)?.share ?? 1) === 1;
+
+  /** What friends did instead of scrolling, today and yesterday (text only; photos come with deliveries). */
+  function friendsActivity(u) {
+    const since = ms() - 36 * 3600_000;
+    return q(`SELECT d.* FROM instead_done d
+              WHERE d.created_at >= ? AND d.user_id != ?
+                AND EXISTS (SELECT 1 FROM friendships f WHERE f.user_id = ? AND f.friend_id = d.user_id)
+                AND COALESCE((SELECT share FROM instead_prefs p WHERE p.user_id = d.user_id), 1) = 1
+              ORDER BY d.created_at DESC LIMIT 10`).all(since, u.id, u.id)
+      .map((d) => ({ ...doneDTO(d), user: userDTO(userById(d.user_id), u.id) }));
+  }
+
+  route('PUT', '/api/instead/share', async ({ req, u }) => {
+    const b = await json(req);
+    q('INSERT INTO instead_prefs (user_id, share) VALUES (?, ?) ON CONFLICT (user_id) DO UPDATE SET share = excluded.share').run(u.id, b.share ? 1 : 0);
+    return { share: !!b.share };
+  });
+
+  route('GET', '/api/instead', ({ u, url }) => {
+    const shuffle = Math.max(0, Math.min(MAX_SHUFFLES, Number(url.searchParams.get('shuffle')) || 0));
+    return {
+      ideas: suggestions(u, shuffle), shuffle, shufflesLeft: MAX_SHUFFLES - shuffle,
+      mine: q('SELECT text FROM instead_mine WHERE user_id = ? ORDER BY idx').all(u.id).map((r) => r.text),
+      done: q('SELECT * FROM instead_done WHERE user_id = ? AND local_day = ? ORDER BY created_at').all(u.id, today(u)).map(doneDTO),
+      plans: plansFor(u),
+      friends: friendsActivity(u),
+      share: sharesInstead(u.id),
+      stats: insteadStats(u),
+      kinds: I.KINDS,
+    };
+  });
+
+  route('POST', '/api/instead/done', async ({ req, u }) => {
+    if (!limiter.allow(`done:${u.id}`, 60, DAY)) throw new HttpError(429, 'That’s plenty for one day.');
+    const b = await json(req);
+    let row;
+    if (b.ideaId) {
+      const idea = I.BY_ID[String(b.ideaId)];
+      if (!idea) throw bad('Unknown idea.');
+      row = { idea_id: idea.id, text: idea.text, kind: idea.kind, minutes: idea.minutes };
+    } else {
+      const text = str(b.text, 120, 'What you did');
+      if (!text) throw bad('Say what you did.');
+      const kind = I.KINDS[b.kind] ? b.kind : 'make';
+      const minutes = Math.max(0, Math.min(600, Math.round(Number(b.minutes) || 0)));
+      row = { idea_id: null, text, kind, minutes };
+    }
+    const r = q('INSERT INTO instead_done (user_id, idea_id, text, kind, minutes, local_day, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(u.id, row.idea_id, row.text, row.kind, row.minutes, today(u), ms());
+    return { done: doneDTO(q('SELECT * FROM instead_done WHERE id = ?').get(r.lastInsertRowid)), stats: insteadStats(u) };
+  });
+
+  route('DELETE', '/api/instead/done/:id', ({ u, params }) => {
+    q('DELETE FROM instead_done WHERE id = ? AND user_id = ?').run(params.id, u.id);
+    return { ok: true, stats: insteadStats(u) };
+  });
+
+  route('PUT', '/api/instead/mine', async ({ req, u }) => {
+    const b = await json(req);
+    if (!Array.isArray(b.items)) throw bad('Send a list.');
+    const items = b.items.map((t, i) => str(t, 120, `Item ${i + 1}`)).filter(Boolean).slice(0, MAX_MINE);
+    tx(db, () => {
+      q('DELETE FROM instead_mine WHERE user_id = ?').run(u.id);
+      items.forEach((t, i) => q('INSERT INTO instead_mine VALUES (?, ?, ?)').run(u.id, i, t));
+    });
+    return { mine: items };
+  });
+
+  route('POST', '/api/plans', async ({ req, u }) => {
+    if (!limiter.allow(`plan:${u.id}`, 10, DAY)) throw new HttpError(429, 'That’s a lot of plans for one day.');
+    const b = await json(req);
+    const text = str(b.text, 140, 'Plan');
+    if (!text) throw bad('Say what you’re planning.');
+    const place = str(b.place, 80, 'Place');
+    const startsAt = Date.parse(b.startsAt);
+    if (!Number.isFinite(startsAt) || startsAt < ms() - 3600_000 || startsAt > ms() + 30 * DAY) throw bad('Pick a time in the next 30 days.');
+    const r = q('INSERT INTO plans (user_id, text, place, starts_at, created_at) VALUES (?, ?, ?, ?, ?)').run(u.id, text, place, startsAt, ms());
+    return { id: Number(r.lastInsertRowid) };
+  });
+
+  route('POST', '/api/plans/:id/join', async ({ req, u, params }) => {
+    const p = q('SELECT * FROM plans WHERE id = ?').get(params.id);
+    if (!p || !isFriend(u.id, p.user_id) || p.user_id === u.id) throw new HttpError(404, 'Plan not found.');
+    const b = await json(req);
+    if (b.in === false) q('DELETE FROM plan_joins WHERE plan_id = ? AND user_id = ?').run(p.id, u.id);
+    else q('INSERT OR IGNORE INTO plan_joins VALUES (?, ?, ?)').run(p.id, u.id, ms());
+    return { ok: true };
+  });
+
+  route('DELETE', '/api/plans/:id', ({ u, params }) => {
+    q('DELETE FROM plans WHERE id = ? AND user_id = ?').run(params.id, u.id);
+    return { ok: true };
+  });
+
+  route('GET', '/api/state', { auth: 'none' }, () => ({ setupNeeded: !q('SELECT 1 FROM users LIMIT 1').get(), openSignup }));
 
   route('GET', '/api/invite/:code', { auth: 'none' }, ({ params }) => {
     const inv = validInvite(params.code);
@@ -356,8 +544,9 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     if (!USERNAME.test(username)) throw bad('Usernames are 2–24 letters, numbers, dots or underscores.');
     if (password.length < 10) throw bad('Use a password of at least 10 characters.');
     const first = !q('SELECT 1 FROM users LIMIT 1').get();
-    const inv = first ? null : validInvite(b.invite);
-    if (!first && !inv) throw bad('Finite is invite-only. Ask a friend for a fresh invite link.');
+    const inv = first || !b.invite ? null : validInvite(b.invite);
+    if (b.invite && !inv) throw bad('That invite link has expired. Ask your friend for a fresh one, or sign up without it.');
+    if (!first && !inv && !openSignup) throw bad('Finite is invite-only. Ask a friend for a fresh invite link.');
     if (q('SELECT 1 FROM users WHERE username = ?').get(username)) throw bad('That username is taken.');
     const recovery = A.recoveryCode();
     const id = tx(db, () => {
@@ -437,7 +626,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       user: { ...userDTO(u, u.id), tz: u.tz, isAdmin: !!u.is_admin },
       settings, pending,
       today: { views: viewsToday(u), limit: settings.dailyLimit, appSec: presence(u, 'app'), outsideSec: presence(u, 'outside') },
-      postedToday: !!q('SELECT 1 FROM posts WHERE user_id = ? AND local_day = ? AND imported = 0 AND album_circle_id IS NULL').get(u.id, today(u)),
+      postedToday: !!q('SELECT 1 FROM posts WHERE user_id = ? AND local_day = ? AND imported = 0 AND album_circle_id IS NULL AND instead_text IS NULL').get(u.id, today(u)),
       nextDelivery: R.nextDelivery(n, u.tz, settings.deliveries)?.toISOString(),
     };
   });
@@ -529,13 +718,23 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     const b = await json(req);
     const caption = str(b.caption, 280, 'Caption');
     const location = str(b.location, 80, 'Location');
-    let circleId = null, albumCircleId = null;
-    if (b.albumCircleId) {
+    let circleId = null, albumCircleId = null, insteadDone = null;
+    if (b.insteadDoneId) {
+      insteadDone = q('SELECT * FROM instead_done WHERE id = ? AND user_id = ?').get(Number(b.insteadDoneId), u.id);
+      if (!insteadDone || insteadDone.local_day !== today(u)) throw bad('Share a photo of something you did today.');
+      if (insteadDone.post_id) throw bad('You already shared a photo of that.');
+      if (q('SELECT COUNT(*) AS n FROM posts WHERE user_id = ? AND local_day = ? AND instead_text IS NOT NULL').get(u.id, today(u)).n >= 3) {
+        throw new HttpError(409, 'Three photos of real life today. That’s plenty; the rest can just be lived.');
+      }
+    }
+    if (insteadDone) {
+      // Photos of things done instead don't use your daily post.
+    } else if (b.albumCircleId) {
       albumCircleId = Number(b.albumCircleId);
       const c = q('SELECT * FROM circles WHERE id = ?').get(albumCircleId);
       if (!c || !c.album_title || !inCircle(albumCircleId, u.id)) throw bad('You’re not part of that album.');
     } else {
-      if (q('SELECT 1 FROM posts WHERE user_id = ? AND local_day = ? AND imported = 0 AND album_circle_id IS NULL').get(u.id, today(u))) {
+      if (q('SELECT 1 FROM posts WHERE user_id = ? AND local_day = ? AND imported = 0 AND album_circle_id IS NULL AND instead_text IS NULL').get(u.id, today(u))) {
         throw new HttpError(409, "You've shared today's post. Tomorrow's is yours too.");
       }
       if (b.circleId) {
@@ -544,10 +743,11 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       }
     }
     const id = tx(db, () => {
-      const r = q('INSERT INTO posts (user_id, caption, location, circle_id, album_circle_id, local_day, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(u.id, caption, location, circleId, albumCircleId, today(u), ms());
+      const r = q('INSERT INTO posts (user_id, caption, location, circle_id, album_circle_id, local_day, created_at, instead_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(u.id, caption, location, circleId, albumCircleId, today(u), ms(), insteadDone ? insteadDone.text : null);
       const pid = Number(r.lastInsertRowid);
       attachPhotos(u, pid, b.photos);
+      if (insteadDone) q('UPDATE instead_done SET post_id = ? WHERE id = ?').run(pid, insteadDone.id);
       return pid;
     });
     const { settings } = settingsOf(u);
@@ -742,6 +942,9 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     return {
       unseen: unseen.length, friendsPosted: new Set(unseen.map((p) => p.user_id)).size, caughtUp: unseen.length === 0,
       nextDelivery: R.nextDelivery(n, u.tz, s.deliveries)?.toISOString(), bedtime: R.isBedtime(n, u.tz, s.bedtime),
+      idea: suggestions(u, 0)[0]?.text ?? null,
+      doneToday: q('SELECT COUNT(*) AS n FROM instead_done WHERE user_id = ? AND local_day = ?').get(u.id, today(u)).n,
+      plansToday: plansFor(u).filter((p) => !p.mine && R.today(new Date(p.startsAt), u.tz) === today(u)).length,
     };
   });
 
@@ -873,6 +1076,16 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     });
   }
 
+  function serveFile(res, file, type, attachment) {
+    fs.stat(file, (err, st) => {
+      if (err || !st.isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Not available yet.'); }
+      const h = { 'Content-Type': type, 'Content-Length': st.size, 'Cache-Control': 'no-cache' };
+      if (attachment) h['Content-Disposition'] = `attachment; filename="${attachment}"`;
+      res.writeHead(200, h);
+      fs.createReadStream(file).pipe(res);
+    });
+  }
+
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   /** Invite links get a real preview card in iMessage/WhatsApp/Messenger. */
@@ -948,6 +1161,15 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       if ((m = p.match(/^\/i\/([A-Za-z0-9]+)$/))) return serveInvite(req, res, m[1]);
       if ((m = p.match(/^\/og\/([A-Za-z0-9]+)$/))) return serveOg(req, res, m[1]);
       if (p === '/healthz') return sendJSON(res, 200, { ok: true });
+      if (p === '/site' || p === '/site/') {
+        // The marketing page is static (no user data), so it alone may use inline CSS/JS and its web font.
+        res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'");
+        return serveFile(res, path.join(publicDir, 'site', 'index.html'), 'text/html; charset=utf-8');
+      }
+      if (p === '/download/Longform.zip') {
+        if (downloadURL) { res.writeHead(302, { Location: downloadURL }); return res.end(); }
+        return serveFile(res, path.join(dataDir, 'downloads', 'Longform.zip'), 'application/zip', 'Longform.zip');
+      }
       return serveStatic(req, res, p);
     } catch (e) {
       if (e instanceof HttpError) return sendJSON(res, e.status, { error: e.message, ...e.extra });

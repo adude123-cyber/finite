@@ -67,3 +67,25 @@ npm test         # rules, feeds, importer and API flow tests (node --test)
 ```
 
 Layout: `server.js` (HTTP), `src/rules.js` (deliveries, bedtime, ratchet), `src/api.js` (routes), `src/db.js` (schema), `src/feeds.js` (RSS/Atom + safe fetch), `public/` (vanilla JS PWA: `app.js`, `editor.js`, `import.js`).
+
+## Instead (the other half of Finite)
+
+Finite has two equal halves: **friends' photos** (delivered twice a day, then the feed ends) and **Instead**, what to do with the time you got back.
+
+- **Right now, you could…** three ideas picked for the time of day (move, make, read, people, outside, rest, learn), with 3 shuffles.
+- **What friends are doing instead**: when a friend ticks something off, you see it (text only; turn it off in the Instead tab). Tap “Me too”.
+- **A photo of real life**: after “I did this”, you can add a photo. It arrives with the next delivery and doesn't use your one daily post (max 3 a day).
+- **Your own list**, a quick log, and **plans** friends can say “I'm in” to.
+- With Longform linked, your Mac's reaches sit next to what you did instead, and each Urge Moment suggests one idea from here.
+
+## Open signup, friend requests
+
+Anyone can create an account (set `FINITE_INVITE_ONLY=1` to require invites). Add friends by username; they accept or ignore. Invite links still work and make you friends right away.
+
+## Website and download
+
+`/site` serves the typewriter landing page. Its button downloads `/download/Longform.zip`, which redirects to `FINITE_DOWNLOAD_URL` if set, or serves `$DATA_DIR/downloads/Longform.zip`. Build that zip with `~/Longform/scripts/package.sh`.
+
+## Deploy
+
+`render.yaml` deploys the Dockerfile on Render with a 1 GB persistent disk at `/data` (disks need a paid instance). Any host that runs a Docker image with a persistent volume at `/data` works the same way.

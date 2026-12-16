@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Longform and Finite</title>
+<meta name="claude:search" content="A minimal white page with black typewriter text that types itself out line by line, introducing two companion apps: Longform, a Mac app that blocks the social media you choose, and Finite, where friends share photos and what they did instead of scrolling. Includes sourced statistics on time spent scrolling and a download button at the end. Like a typed note or a typewriter-animation homepage.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Courier+Prime:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root,:root[data-theme=dark],:root[data-theme=light]{color-scheme:light}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;background:#fff;color:#000}
+body{font:clamp(18px,2.1vw,26px)/1.6 "Courier Prime","Courier New",Courier,monospace;padding:clamp(32px,7vw,96px) max(20px,6vw);min-height:100vh}
+p{margin:0 0 .35em;min-height:1.6em;overflow-wrap:break-word;max-width:58ch}
+p.b{font-weight:700}
+p.gap{margin-top:1.6em}
+sup{font-size:.6em;line-height:0}
+.cur{display:inline-block;width:.6em;height:1.1em;background:#000;vertical-align:-.15em;margin-left:2px;animation:blink 1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+.end{margin-top:2.2em;transition:opacity .6s}
+.end.hide{opacity:0;visibility:hidden}
+.dl{display:inline-block;font:inherit;font-weight:700;color:#fff;background:#000;border:2px solid #000;padding:.55em 1.1em;text-decoration:none;min-height:44px}
+.dl:hover{background:#fff;color:#000}
+.alt{margin-left:1em;color:#000}
+a:focus-visible{outline:2px solid #000;outline-offset:4px}
+.note,.src{font-size:clamp(14px,1.2vw,16px);line-height:1.5;max-width:70ch}
+.note{margin-top:1em}
+.src{margin-top:3em;color:#555}
+.src a{color:#555}
+.skip{position:fixed;right:max(20px,6vw);bottom:20px;font-size:14px;color:#888}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+@media(prefers-reduced-motion:reduce){.cur{animation:none}.end{transition:none}}
+</style>
+</head>
+<body>
+<main>
+<div id="page" aria-hidden="true">
+<p class="b">Longform &amp; Finite.</p>
+<p>Two small apps for a quieter internet.</p>
+
+<p class="gap">People spend about 2 hours 21 minutes a day on social media.<sup>1</sup></p>
+<p>That’s roughly 36 days a year.</p>
+<p>46% of U.S. teens say they’re online almost constantly.<sup>2</sup></p>
+<p>Attention on one screen now lasts about 47 seconds before we switch.<sup>3</sup></p>
+<p>None of that is an accident. Feeds are built not to end.</p>
+
+<p class="gap b">Longform, for your Mac</p>
+<p>Blocks the feeds you choose: Instagram, TikTok, X, Reddit, YouTube, 19 in all, plus any site you add.</p>
+<p>No password needed to start.</p>
+<p>No off switch for the moment of an urge. Opening a site means waiting 15 minutes first.</p>
+<p>Every reach shows you something better to do.</p>
+<p>And it measures one thing: how long your mind goes between reaches.</p>
+
+<p class="gap b">Finite, for your phone</p>
+<p>Photos from your friends, delivered twice a day. Then the feed ends.</p>
+<p>And what they’re doing instead of scrolling: a run, a phone call, three bowls on a pottery wheel.</p>
+<p>Three ideas for right now. Plans you can say “I’m in” to.</p>
+<p>Likes only. No comments. No counts. No ads.</p>
+
+<p class="gap">Together, every reach on your Mac becomes a nudge toward real life.</p>
+
+<p class="gap b">By the numbers</p>
+<p>0 comments. 0 like counts. 0 ads. 0 notifications.</p>
+<p>2 deliveries a day. 40 posts, then you’re done.</p>
+<p>3 ideas at a time. 15 minutes for the news.</p>
+<p>15 minutes of waiting stands between you and any feed.</p>
+
+<p class="gap">That’s it.</p>
+</div>
+<div class="sr" id="sr"></div>
+
+<div class="end hide" id="end">
+  <a class="dl" id="dl" href="/download/Longform.zip">Download Longform for Mac</a><a class="alt" id="open" href="/">Open Finite</a>
+  <p class="note">Free early release for macOS 14 or later. It isn’t signed by Apple yet: if macOS stops it, open System Settings → Privacy &amp; Security and choose Open Anyway. Finite runs in any phone browser; add it to your home screen.</p>
+  <p class="src">
+    1. DataReportal, We Are Social and Meltwater, Digital 2025: 141 minutes a day among internet users, via <a href="https://www.statista.com/statistics/433871/daily-social-media-usage-worldwide/">Statista</a>.<br>
+    2. <a href="https://www.pewresearch.org/internet/2024/12/12/teens-social-media-and-technology-2024/">Pew Research Center, Teens, Social Media and Technology 2024</a>, up from 24% a decade earlier.<br>
+    3. Gloria Mark, UC Irvine, average time on one screen in 2020, down from about 2½ minutes in 2003, in <a href="https://www.universityofcalifornia.edu/news/how-sharpen-your-attention-and-meet-your-goals-2024">UC Newsroom</a>.
+  </p>
+</div>
+</main>
+<div class="skip" id="skip" aria-hidden="true">click to skip</div>
+<script>
+{
+  const page = document.getElementById('page');
+  const end = document.getElementById('end');
+  const skipNote = document.getElementById('skip');
+  const lines = [...page.querySelectorAll('p')];
+  const html = lines.map((p) => p.innerHTML);
+  document.getElementById('sr').textContent = lines.map((p) => p.textContent).join(' ');
+  if (!/\/site\/?$/.test(location.pathname)) document.getElementById('open').remove(); // only on Finite's own server
+  const cur = document.createElement('span');
+  cur.className = 'cur';
+  let skip = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const finish = () => { skip = true; };
+  addEventListener('click', (e) => { if (!e.target.closest('a')) finish(); });
+  addEventListener('keydown', finish);
+  const done = () => { lines.at(-1).append(cur); end.classList.remove('hide'); skipNote.remove(); };
+  if (skip) { done(); } else {
+    lines.forEach((p) => { p.textContent = ''; p.hidden = true; });
+    const wait = (ms) => new Promise((r) => setTimeout(r, skip ? 0 : ms));
+    (async () => {
+      await wait(400);
+      for (let i = 0; i < lines.length; i++) {
+        const p = lines[i];
+        p.hidden = false;
+        p.append(cur);
+        if (p.classList.contains('gap')) await wait(300);
+        const tmp = document.createElement('div');
+        tmp.innerHTML = html[i];
+        const text = tmp.textContent;
+        for (let j = 0; j < text.length && !skip; j++) {
+          cur.before(text[j]);
+          await wait('.,:'.includes(text[j]) ? 160 : 14 + Math.random() * 26);
+        }
+        p.innerHTML = html[i];
+        await wait(260);
+      }
+      done();
+    })();
+  }
+}
+</script>
+</body>
+</html>

@@ -33,7 +33,7 @@ let pi = 0;
 const nextPhoto = () => photos[pi++ % photos.length];
 
 let clock = Date.now();
-const app = createApp({ dataDir, now: () => new Date(clock), log: () => {} });
+const app = createApp({ dataDir, now: () => new Date(clock), openSignup: true, log: () => {} });
 const server = http.createServer((q, r) => app.handle(q, r));
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${server.address().port}`;
@@ -107,6 +107,19 @@ for (const yearsAgo of [3, 6]) {
   await you('POST', '/api/import/post', { caption: `Imported from Instagram, ${yearsAgo} years ago today.`, takenAt, photos: [{ uploadId: up.id }] });
 }
 await c.maya('PATCH', '/api/me', { birthday: loc.md });
+// Instead: what friends did, a plan, and one photo of real life.
+clock = Date.now() - 3 * 3600_000;
+const swim = await c.jo('POST', '/api/instead/done', { text: 'Ran the river loop', kind: 'move', minutes: 35 });
+await c.maya('POST', '/api/instead/done', { text: 'Threw three bowls on the wheel', kind: 'make', minutes: 60 });
+await c.sam('POST', '/api/instead/done', { text: 'Called my grandma', kind: 'people', minutes: 20 });
+await c.lee('POST', '/api/instead/done', { text: 'Read two chapters of a paperback', kind: 'read', minutes: 40 });
+const up = await c.jo('POST', '/api/uploads', null, nextPhoto());
+await c.jo('POST', '/api/posts', { caption: 'Legs are toast.', insteadDoneId: swim.done.id, photos: [{ uploadId: up.id }] });
+clock = Date.now();
+await c.maya('POST', '/api/plans', { text: 'Sunday pottery session, I have extra clay', place: 'Maya’s studio', startsAt: (() => { const d = new Date(Date.now() + 2 * 86400_000); d.setHours(11, 0, 0, 0); return d.toISOString(); })() });
+await c.sam('POST', '/api/plans', { text: 'Soup night. Bring bread', place: 'Sam’s place', startsAt: (() => { const d = new Date(Date.now() + 86400_000); d.setHours(19, 0, 0, 0); return d.toISOString(); })() });
+await you('PUT', '/api/instead/mine', { items: ['Practice guitar', 'Text an old friend', 'Walk to the bakery'] });
+await you('POST', '/api/instead/done', { ideaId: 'tea' });
 await you('POST', '/api/outside/save', { url: 'https://en.wikipedia.org/wiki/Slow_movement_(culture)', title: 'The Slow Movement (Wikipedia)' });
 
 server.close(); app.close();
