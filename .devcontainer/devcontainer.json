@@ -3,10 +3,14 @@
   // (Ports tab → right-click → Port visibility → Public) and open its address on any device.
   "name": "Finite",
   "image": "mcr.microsoft.com/devcontainers/base:bookworm",
-  "features": { "ghcr.io/devcontainers/features/node:1": { "version": "24" } },
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": { "version": "24" },
+    "ghcr.io/devcontainers/features/sshd:1": {}
+  },
   "containerEnv": { "DATA_DIR": "/workspaces/finite-data", "PORT": "8787" },
   "forwardPorts": [8787],
   "portsAttributes": { "8787": { "label": "Finite", "onAutoForward": "notify" } },
   // Starts Finite every time the Codespace starts; data stays in /workspaces between stops.
-  "postStartCommand": "nohup node server.js > /tmp/finite.log 2>&1 &"
+  // setsid detaches Finite so it keeps running after this start-up command returns.
+  "postStartCommand": "setsid nohup node server.js > /tmp/finite.log 2>&1 < /dev/null &"
 }
