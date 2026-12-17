@@ -1,5 +1,5 @@
 // Caches only the app shell so Finite opens instantly. Never caches API data or photos.
-const CACHE = 'finite-shell-v1';
+const CACHE = 'finite-shell-v2'; // bump when the app shell changes
 const SHELL = ['/', '/index.html', '/app.js', '/editor.js', '/import.js', '/style.css', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
@@ -11,7 +11,8 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/photos/') || url.pathname.startsWith('/og/') || url.pathname.startsWith('/i/') || url.pathname === '/share') return;
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/photos/') || url.pathname.startsWith('/og/') || url.pathname.startsWith('/i/') || url.pathname === '/share'
+    || url.pathname.startsWith('/site') || url.pathname.startsWith('/download/')) return; // the website and downloads aren't the app
   // Stale-while-revalidate for the shell.
   e.respondWith(caches.open(CACHE).then(async (c) => {
     const key = e.request.mode === 'navigate' ? '/' : e.request;

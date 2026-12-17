@@ -144,6 +144,9 @@ export function parseICS(text) {
     const params = Object.fromEntries(ps.map((p) => { const j = p.indexOf('='); return [p.slice(0, j).toUpperCase(), p.slice(j + 1).replace(/^"|"$/g, '')]; }));
     switch (rawName.toUpperCase()) {
       case 'SUMMARY': cur.title = icsText(value).slice(0, 120); break;
+      case 'LOCATION': cur.location = icsText(value).slice(0, 200); break;
+      case 'URL': cur.url = value.trim().slice(0, 500); break;
+      case 'DESCRIPTION': cur.description = icsText(value).slice(0, 2000); break;
       case 'DTSTART': cur.start = icsTime(value, params); break;
       case 'DTEND': cur.end = icsTime(value, params); break;
       case 'DURATION': cur.duration = duration(value); break;
@@ -252,7 +255,7 @@ export function eventsOn(events, day, userTz) {
         const span = Math.max(1, e.end?.minutes === null && e.end?.date ? daysBetween(e.start.date, e.end.date) : 1);
         if (day >= d && daysBetween(d, day) < span) {
           const k = `${title}|all`;
-          if (!seen.has(k)) { seen.add(k); out.push({ title, allDay: true, start: null, end: null }); }
+          if (!seen.has(k)) { seen.add(k); out.push({ title, allDay: true, start: null, end: null, ...eventLinks(e) }); }
         }
         continue;
       }
@@ -263,7 +266,7 @@ export function eventsOn(events, day, userTz) {
       else end = start;
       if (start < dayEnd && (end > dayStart || start >= dayStart)) {
         const k = `${title}|${start}`;
-        if (!seen.has(k)) { seen.add(k); out.push({ title, allDay: false, start, end: Math.max(end, start) }); }
+        if (!seen.has(k)) { seen.add(k); out.push({ title, allDay: false, start, end: Math.max(end, start), ...eventLinks(e) }); }
       }
     }
   }
@@ -303,3 +306,79 @@ export function parseLines(input, max = 30) {
   }
   return out.slice(0, max);
 }
+
+// ---------- links out: your apps and sites, and links inside the card ----------
+
+/** Feeds Finite is the alternative to. It won't link to them (web or app). */
+const FEED_HOSTS = ['instagram.com', 'tiktok.com', 'facebook.com', 'fb.com', 'fb.watch', 'm.me', 'x.com', 'twitter.com',
+  'reddit.com', 'redd.it', 'threads.net', 'threads.com', 'snapchat.com'];
+const FEED_SCHEMES = ['instagram', 'fb', 'fb-messenger', 'twitter', 'x', 'tiktok', 'snssdk1233', 'snssdk1128', 'reddit', 'snapchat', 'barcelona'];
+const BAD_SCHEMES = ['javascript', 'data', 'vbscript', 'file', 'blob', 'about', 'chrome', 'view-source'];
+
+export class LinkError extends Error {}
+
+/** A link someone can tap: https/http sites or app links (spotify:, music://…). Returns the cleaned URL or throws. */
+export function checkLink(raw) {
+  let v = String(raw ?? '').trim();
+  if (!v) throw new LinkError('Add a link.');
+  if (v.length > 500) throw new LinkError('That link is too long.');
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(v)) v = `https://${v}`; // "spotify.com" → https://spotify.com
+  const scheme = v.slice(0, v.indexOf(':')).toLowerCase();
+  if (BAD_SCHEMES.includes(scheme)) throw new LinkError('That kind of link isn’t allowed.');
+  if (FEED_SCHEMES.includes(scheme)) throw new LinkError('Finite doesn’t link to endless feeds. That’s the point.');
+  if (scheme === 'http' || scheme === 'https') {
+    let u;
+    try { u = new URL(v); } catch { throw new LinkError('That doesn’t look like a link.'); }
+    const host = u.hostname.toLowerCase().replace(/^www\./, '');
+    if (FEED_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) throw new LinkError('Finite doesn’t link to endless feeds. That’s the point.');
+    return u.href;
+  }
+  if (/\s/.test(v)) throw new LinkError('That doesn’t look like a link.');
+  return v;
+}
+
+/** Same check, but quietly drops links Finite shouldn't show (for links found inside calendars and feeds). */
+export function safeLink(raw) {
+  try { return checkLink(raw); } catch { return null; }
+}
+
+const MEETING = /https:\/\/[^\s<>"']*(zoom\.us\/(j|my|w)\/|meet\.google\.com\/|teams\.microsoft\.com\/l\/meetup-join|teams\.live\.com\/meet\/|webex\.com\/(meet|join)|whereby\.com\/|meet\.jit\.si\/|facetime\.apple\.com\/join)[^\s<>"')\]]*/i;
+
+/** Join (video call) and Map (place) links for a calendar event. */
+export function eventLinks(e) {
+  const out = {};
+  const hay = [e.url, e.location, e.description].filter(Boolean).join(' ');
+  const join = hay.match(MEETING)?.[0];
+  if (join) out.joinUrl = safeLink(join.replace(/[.,;]+$/, ''));
+  const loc = e.location && !/^https?:\/\//i.test(e.location) && !MEETING.test(e.location) ? e.location : null;
+  if (loc) out.mapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(loc)}`;
+  if (!out.joinUrl) delete out.joinUrl;
+  return out;
+}
+
+/** Where "open your calendar" should go, from how it's connected. */
+export function calendarHome(icsUrl, viaShortcut) {
+  if (icsUrl) {
+    const host = (() => { try { return new URL(icsUrl).hostname; } catch { return ''; } })();
+    if (/google\.com$/.test(host)) return 'https://calendar.google.com/calendar/r/day';
+    if (/outlook\.(live|office|office365)\.com$|office\.com$/.test(host)) return 'https://outlook.live.com/calendar/';
+    if (/icloud\.com$/.test(host)) return 'https://www.icloud.com/calendar/';
+  }
+  return viaShortcut ? 'calshow:' : null; // calshow: opens the Calendar app on iPhone
+}
+
+export function weatherLink(place, lat, lon) {
+  return `https://duckduckgo.com/?q=${encodeURIComponent(`weather ${place || `${lat.toFixed(2)},${lon.toFixed(2)}`}`)}&ia=weather`;
+}
+
+/** One-tap suggestions for "Your links". Plain websites, so they work on every phone. */
+export const LINK_IDEAS = [
+  { label: 'Music', url: 'https://music.apple.com/' },
+  { label: 'Spotify', url: 'https://open.spotify.com/' },
+  { label: 'Maps', url: 'https://maps.google.com/' },
+  { label: 'Library (Libby)', url: 'https://libbyapp.com/' },
+  { label: 'Duolingo', url: 'https://www.duolingo.com/' },
+  { label: 'Podcasts', url: 'https://podcasts.apple.com/' },
+  { label: 'Wikipedia', url: 'https://en.wikipedia.org/wiki/Special:Random' },
+  { label: 'Recipes', url: 'https://www.allrecipes.com/' },
+];

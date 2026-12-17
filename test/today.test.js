@@ -197,3 +197,32 @@ test('Today card: place, weather, sunset, calendar link, Shortcut push; ideas fo
   assert.equal(t.reminders.length, 0);
   assert.equal(t.events.some((e) => e.title === 'Call with Sam'), false);
 });
+
+test('links: your apps and sites on the card, never endless feeds; Join and Map from the calendar', async () => {
+  const bad = await me.put('/api/today/links', { items: [{ label: 'IG', url: 'https://www.instagram.com/' }] });
+  assert.equal(bad.status, 400); assert.match(bad.body.error, /endless feeds/);
+  assert.equal((await me.put('/api/today/links', { items: [{ label: 'x', url: 'javascript:alert(1)' }] })).status, 400);
+  assert.equal((await me.put('/api/today/links', { items: Array.from({ length: 9 }, () => ({ url: 'https://example.com' })) })).status, 400);
+  const ok = await me.put('/api/today/links', { items: [{ label: 'Guitar', url: 'justinguitar.com' }, { label: 'Album', url: 'spotify:album:4LH4d3cOWNNsVw41Gqt2kv' }, { url: 'https://libbyapp.com/' }] });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(ok.body.links.map((l) => l.url), ['https://justinguitar.com/', 'spotify:album:4LH4d3cOWNNsVw41Gqt2kv', 'https://libbyapp.com/']);
+  assert.equal(ok.body.links[2].label, 'libbyapp.com', 'a missing name becomes the site');
+  const t = (await me.get('/api/today')).body;
+  assert.equal(t.links.length, 3);
+  assert.match(t.weatherUrl, /^https:\/\/duckduckgo\.com\/\?q=weather/);
+  assert.equal(t.calendarUrl, null, 'yesterday’s Shortcut list has expired and the link host is unknown');
+  await me.post('/api/today/push', { events: '7:00 PM Dinner' });
+  assert.equal((await me.get('/api/today')).body.calendarUrl, 'calshow:', 'sent by the iPhone Shortcut today → open the Calendar app');
+  assert.equal(T.calendarHome('https://calendar.google.com/calendar/ical/x/basic.ics', false), 'https://calendar.google.com/calendar/r/day');
+  assert.ok((await me.get('/api/today/settings')).body.linkIdeas.length >= 4);
+});
+
+test('calendar events carry Join and Map links', () => {
+  const ev = T.parseICS(['BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:z', 'SUMMARY:1:1', 'DTSTART:20261215T200000Z', 'DTEND:20261215T203000Z',
+    'LOCATION:Café Grumpy\\, 193 Meserole Ave', 'DESCRIPTION:Join Zoom: https://us02web.zoom.us/j/123?pwd=abc. See you!', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:y', 'SUMMARY:Feed', 'DTSTART:20261215T210000Z', 'URL:https://www.instagram.com/live/x', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n'));
+  const [a, b] = T.eventsOn(ev, '2026-12-15', tz);
+  assert.equal(a.joinUrl, 'https://us02web.zoom.us/j/123?pwd=abc');
+  assert.match(a.mapUrl, /query=Caf%C3%A9%20Grumpy%2C%20193%20Meserole%20Ave$/);
+  assert.equal(b.joinUrl, undefined);
+});

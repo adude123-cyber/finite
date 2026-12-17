@@ -477,15 +477,17 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
   function headlinesFor(u) {
     const { settings: s } = settingsOf(u);
     const ld = R.lastDelivery(now(), u.tz, s.deliveries).getTime();
-    const rows = q(`SELECT i.title, s.title AS source FROM source_items i
+    const rows = q(`SELECT i.title, i.link, s.title AS source FROM source_items i
       JOIN user_sources us ON us.source_id = i.source_id AND us.user_id = ?
       JOIN sources s ON s.id = i.source_id
       WHERE i.fetched_at < ? AND COALESCE(i.published_at, i.fetched_at) >= ?
       ORDER BY COALESCE(i.published_at, i.fetched_at) DESC LIMIT 30`).all(u.id, ld, ms() - DAY);
     // Newest first, one per source before any source gets a second.
     const first = rows.filter((x, i) => rows.findIndex((y) => y.source === x.source) === i);
-    return [...first, ...rows.filter((x) => !first.includes(x))].slice(0, 3);
+    return [...first, ...rows.filter((x) => !first.includes(x))].slice(0, 3).map((x) => ({ title: x.title, source: x.source, url: T.safeLink(x.link) }));
   }
+
+  const linksOf = (u) => q('SELECT label, url FROM today_links WHERE user_id = ? ORDER BY idx').all(u.id);
 
   /** Everything the card shows, plus the context that shapes Instead ideas. */
   async function todayCard(u) {
@@ -513,7 +515,10 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       reminders: cal.reminders.slice(0, 3),
       calendar: { connected: cal.connected, error: cal.error },
       headlines: p.headlines ? headlinesFor(u) : [],
-      setUp: !!(p.place_name || cal.connected),
+      links: linksOf(u),
+      weatherUrl: p.lat != null ? T.weatherLink(p.place_name, p.lat, p.lon) : null,
+      calendarUrl: T.calendarHome(p.ics_url, !!q('SELECT 1 FROM today_pushed WHERE user_id = ? AND local_day = ?').get(u.id, day)),
+      setUp: !!(p.place_name || cal.connected || linksOf(u).length),
       ctx,
     };
   }
@@ -526,7 +531,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     let icsHost = null;
     try { icsHost = p.ics_url ? new URL(p.ics_url).hostname : null; } catch { /* stored links are always valid */ }
     return { place: p.place_name ? { name: p.place_name, lat: p.lat, lon: p.lon } : null, unit: p.unit, headlines: !!p.headlines, show: !!p.show,
-      calendarLink: icsHost, shortcutLastSent: pushed?.updated_at ?? null };
+      calendarLink: icsHost, shortcutLastSent: pushed?.updated_at ?? null, links: linksOf(u), linkIdeas: T.LINK_IDEAS };
   });
 
   route('GET', '/api/today/places', async ({ u, url }) => {
@@ -567,6 +572,23 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       }
     }
     return { ok: true };
+  });
+
+  // Your links: up to 8 apps or sites, shown on the Today card. Never endless feeds.
+  route('PUT', '/api/today/links', async ({ req, u }) => {
+    const b = await json(req);
+    if (!Array.isArray(b.items) || b.items.length > 8) throw bad('Up to 8 links.');
+    const items = b.items.map((x, i) => {
+      let url;
+      try { url = T.checkLink(x?.url); } catch (e) { throw bad(e instanceof T.LinkError ? `${x?.label || `Link ${i + 1}`}: ${e.message}` : 'That link isn’t valid.'); }
+      const label = str(x?.label, 40, 'Name') || url.replace(/^https?:\/\/(www\.)?/, '').split(/[/?#]/)[0];
+      return { label, url };
+    });
+    tx(db, () => {
+      q('DELETE FROM today_links WHERE user_id = ?').run(u.id);
+      items.forEach((x, i) => q('INSERT INTO today_links (user_id, idx, label, url) VALUES (?, ?, ?, ?)').run(u.id, i, x.label, x.url));
+    });
+    return { links: linksOf(u) };
   });
 
   // The iPhone Shortcut sends today's events and reminders. They're only shown today.

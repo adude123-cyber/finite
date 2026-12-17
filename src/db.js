@@ -223,6 +223,13 @@ export function open(dataDir) {
       headlines INTEGER NOT NULL DEFAULT 1,
       show INTEGER NOT NULL DEFAULT 1
     );
+    CREATE TABLE IF NOT EXISTS today_links (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      idx INTEGER NOT NULL,
+      label TEXT NOT NULL,
+      url TEXT NOT NULL,
+      PRIMARY KEY (user_id, idx)
+    );
     CREATE TABLE IF NOT EXISTS today_pushed (
       user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       local_day TEXT NOT NULL,     -- only shown on this day, then ignored

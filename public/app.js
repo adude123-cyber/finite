@@ -398,18 +398,25 @@ async function FeedPage() {
 
 const fillAt = (text, at) => (at ? text.replace('{at}', timeFmt(at)) : text);
 
+/** A link out of Finite: websites open in a new tab, app links (spotify:, calshow:) open the app. */
+function out(url, ...kids) {
+  const web = /^https?:/i.test(url);
+  return h('a', { href: url, ...(web ? { target: '_blank', rel: 'noopener noreferrer' } : {}) }, ...kids);
+}
+
 /** Weather, sun, your next few things, three headlines. Same size every time, then it ends. */
 function TodayCard(t, { compact = false } = {}) {
   if (!t || !t.show) return null;
   if (!t.setUp && !t.headlines.length) {
     return compact ? h('a', { class: 'card today-setup', href: '#/today' }, h('b', {}, 'Add your day here'),
-      h('span', { class: 'hint' }, ' Weather, your calendar and a few headlines, so the ideas fit your actual day.')) : null;
+      h('span', { class: 'hint' }, ' Weather, your calendar, headlines and links to the apps you’d rather open.')) : null;
   }
   const w = t.weather;
   const rows = [];
   if (w || t.sun) {
     rows.push(h('div', { class: 'today-wx' },
-      w ? h('div', {}, h('span', { class: 'today-temp' }, `${w.temp}°`), ' ', h('span', {}, w.text || '')) : null,
+      w ? h('div', {}, h('span', { class: 'today-temp' }, `${w.temp}°`), ' ', h('span', {}, w.text || ''),
+        t.weatherUrl ? h('span', { class: 'today-go' }, out(t.weatherUrl, 'Forecast ↗')) : null) : null,
       h('div', { class: 'hint' },
         w && w.high != null ? `H ${w.high}° · L ${w.low}°` : '',
         w?.rainAt ? ` · Rain likely around ${timeFmt(w.rainAt)}` : '',
@@ -419,15 +426,22 @@ function TodayCard(t, { compact = false } = {}) {
   }
   if (t.events.length || t.reminders.length || t.calendar.error) {
     rows.push(h('ul', { class: 'today-list' },
-      t.events.map((e) => h('li', {}, h('span', { class: 'when' }, e.allDay ? 'All day' : timeFmt(e.start)), h('span', {}, e.title))),
+      t.events.map((e) => h('li', {}, h('span', { class: 'when' }, e.allDay ? 'All day' : timeFmt(e.start)),
+        h('span', {}, e.title,
+          e.joinUrl ? h('span', { class: 'today-go' }, out(e.joinUrl, 'Join ↗')) : null,
+          e.mapUrl ? h('span', { class: 'today-go' }, out(e.mapUrl, 'Map ↗')) : null))),
       t.moreEvents ? h('li', { class: 'hint' }, h('span', { class: 'when' }, ''), `and ${t.moreEvents} more`) : null,
       t.reminders.map((r) => h('li', {}, h('span', { class: 'when' }, '○'), h('span', {}, r))),
-      t.calendar.error ? h('li', { class: 'hint' }, t.calendar.error) : null));
+      t.calendar.error ? h('li', { class: 'hint' }, t.calendar.error) : null,
+      t.calendarUrl ? h('li', { class: 'hint' }, h('span', { class: 'when' }, ''), out(t.calendarUrl, 'Open your calendar ↗')) : null));
   } else if (t.calendar.connected) {
     rows.push(h('p', { class: 'hint', style: { margin: '8px 0 0' } }, 'Nothing else on your calendar today.'));
   }
   if (t.headlines.length) {
-    rows.push(h('ul', { class: 'today-news' }, t.headlines.map((x) => h('li', {}, x.title, h('span', { class: 'hint' }, ` · ${x.source}`)))));
+    rows.push(h('ul', { class: 'today-news' }, t.headlines.map((x) => h('li', {}, x.url ? out(x.url, x.title) : x.title, h('span', { class: 'hint' }, ` · ${x.source}`)))));
+  }
+  if (t.links?.length) {
+    rows.push(h('nav', { class: 'today-links', 'aria-label': 'Your links' }, t.links.map((l) => out(l.url, l.label))));
   }
   return h('section', { class: 'card today', 'aria-label': 'Today' },
     h('div', { class: 'today-head' }, h('b', {}, 'Today'), h('span', { class: 'hint' }, t.place || ''),
@@ -443,7 +457,7 @@ async function TodaySetupPage() {
   page.append(body);
   const save = async (patch, msg) => { try { const r = await api('PUT', '/api/today/settings', patch); if (msg) toast(typeof msg === 'function' ? msg(r) : msg); render(); } catch (e) { toast(e.message); } };
 
-  put(body, h('p', { class: 'muted' }, 'One small card at the top of each delivery: weather, your next few things, three headlines. It never updates live and there’s no “more”. It also shapes the Instead ideas: rain means indoor ideas, a free evening means making a plan.'));
+  put(body, h('p', { class: 'muted' }, 'One small card at the top of each delivery: weather, your next few things, three headlines and your links. It never updates live and there’s no “more”. It also shapes the Instead ideas: rain means indoor ideas, a free evening means making a plan.'));
 
   // Place
   const qIn = h('input', { type: 'search', id: 'place', placeholder: 'Your town or city', autocomplete: 'off' });
@@ -492,12 +506,42 @@ async function TodaySetupPage() {
         h('p', { class: 'hint' }, 'Shown once. This key can only send today’s list and save links; it can’t read anything.')));
     } }, 'Create a key'), shortcutOut);
 
+  // Your links
+  let links = s.links.map((l) => ({ ...l }));
+  const linkList = h('ul', { class: 'list' });
+  const linkErr = h('div', { class: 'error' });
+  const saveLinks = async (next, msg) => {
+    linkErr.textContent = '';
+    try { links = (await api('PUT', '/api/today/links', { items: next })).links; drawLinks(); if (msg) toast(msg); }
+    catch (e) { linkErr.textContent = e.message; }
+  };
+  const drawLinks = () => {
+    linkList.replaceChildren(...links.map((l, i) => h('li', {},
+      h('div', { style: { flex: 1, minWidth: 0 } }, h('div', {}, l.label), h('div', { class: 'hint', style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, l.url)),
+      h('button', { class: 'btn ghost', 'aria-label': `Move ${l.label} up`, disabled: i === 0, onclick: () => { const n = [...links]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; saveLinks(n); } }, '↑'),
+      h('button', { class: 'btn ghost danger', onclick: () => saveLinks(links.filter((_, j) => j !== i), 'Removed.') }, 'Remove'))));
+    ideas.replaceChildren(...s.linkIdeas.filter((x) => !links.some((l) => l.url === x.url)).map((x) =>
+      h('button', { class: 'chip', disabled: links.length >= 8, onclick: () => saveLinks([...links, x], `Added ${x.label}.`) }, `+ ${x.label}`)));
+  };
+  const ideas = h('div', { class: 'chips' });
+  const lName = h('input', { type: 'text', id: 'linkname', placeholder: 'Name (e.g. Guitar lessons)', maxLength: 40 });
+  const lUrl = h('input', { type: 'text', id: 'linkurl', placeholder: 'Website or app link', autocomplete: 'off', autocapitalize: 'none', inputmode: 'url' });
+  put(body, h('h2', {}, 'Your links'),
+    h('p', { class: 'muted small' }, 'Up to 8 apps or websites you’d rather open: music, maps, a book, your notes, a lesson. They sit on the Today card. Finite won’t link to endless feeds like Instagram, TikTok, Facebook, X or Reddit.'),
+    linkList, ideas,
+    h('form', { class: 'stack', style: { marginTop: '10px' }, onsubmit: (e) => { e.preventDefault(); if (links.length >= 8) { linkErr.textContent = 'Up to 8 links.'; return; }
+      saveLinks([...links, { label: lName.value, url: lUrl.value }], 'Added.').then(() => { if (!linkErr.textContent) { lName.value = ''; lUrl.value = ''; } }); } },
+      lName, h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, lUrl, h('button', { class: 'btn', type: 'submit' }, 'Add'))),
+    linkErr,
+    h('p', { class: 'hint' }, 'App links work too, like spotify: or music://, if the app is on your phone.'));
+  drawLinks();
+
   // Headlines & show
   const hl = h('input', { type: 'checkbox', id: 'hl', checked: s.headlines, onchange: (e) => save({ headlines: e.target.checked }) });
   const show = h('input', { type: 'checkbox', id: 'showtoday', checked: s.show, onchange: (e) => save({ show: e.target.checked }) });
   put(body, h('h2', {}, 'Headlines'),
     h('div', { class: 'row' }, hl, h('label', { for: 'hl', style: { margin: 0, fontWeight: 400 } }, 'Three headlines from your Outside sources')),
-    h('p', { class: 'hint' }, h('a', { href: '#/outside/sources' }, 'Choose sources'), '. Titles only; reading them happens in Outside, inside its time limit.'),
+    h('p', { class: 'hint' }, h('a', { href: '#/outside/sources' }, 'Choose sources'), '. Three a day, and each one opens its article.'),
     h('h2', {}, 'Card'),
     h('div', { class: 'row' }, show, h('label', { for: 'showtoday', style: { margin: 0, fontWeight: 400 } }, 'Show the Today card')));
   return page;
