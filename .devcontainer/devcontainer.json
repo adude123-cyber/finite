@@ -11,6 +11,7 @@
   "forwardPorts": [8787],
   "portsAttributes": { "8787": { "label": "Finite", "onAutoForward": "notify" } },
   // Starts Finite every time the Codespace starts; data stays in /workspaces between stops.
-  // setsid detaches Finite so it keeps running after this start-up command returns.
-  "postStartCommand": "setsid nohup node server.js > /tmp/finite.log 2>&1 < /dev/null &"
+  // Starts Finite on creation. Codespaces doesn't reliably rerun this on wake, so
+  // scripts/codespace-up.sh (run on your computer) wakes the Codespace and starts Finite.
+  "postStartCommand": "sh .devcontainer/start.sh"
 }

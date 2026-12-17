@@ -101,3 +101,7 @@ Weather data: [Open-Meteo](https://open-meteo.com/) (CC BY 4.0). Its free API is
 ## Posting
 
 Pick up to 10 photos, crop (4:5, 1:1 or original; drag to position, pinch or slide to zoom), write a caption, share. No filters, no adjustments. Re-encoding in the browser strips EXIF, including GPS.
+
+## Test run on GitHub Codespaces
+
+`scripts/codespace-up.sh` (on your computer, with `gh auth refresh -h github.com -s codespace` done once) wakes or creates the Codespace, starts Finite, makes port 8787 public and prints an `https://…app.github.dev` address that works on every device. A Codespace sleeps after its idle timeout (30 minutes by default, up to 4 hours in your GitHub Codespaces settings) and visits to Finite don't count as activity, so run the script again when the address stops answering. Data lives in `/workspaces/finite-data` and survives sleeps. For something that stays up, deploy with `render.yaml` instead.
