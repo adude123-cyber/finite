@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createApp } from '../src/api.js';
 import * as T from '../src/today.js';
 import * as I from '../src/ideas.js';
+import * as Apps from '../src/apps.js';
 
 const tz = 'America/New_York';
 
@@ -106,6 +107,17 @@ before(async () => {
       return res.end(JSON.stringify(forecast));
     }
     if (u.pathname === '/cal.ics') { res.setHeader('content-type', 'text/calendar'); return res.end(ICS); }
+    if (u.pathname === '/todo.ics') {
+      const d = new Date(clock).toISOString().slice(0, 10).replace(/-/g, '');
+      const ago = new Date(clock - 2 * 86400_000).toISOString().slice(0, 10).replace(/-/g, '');
+      const later = new Date(clock + 7 * 86400_000).toISOString().slice(0, 10).replace(/-/g, '');
+      return res.end(['BEGIN:VCALENDAR',
+        'BEGIN:VTODO', 'UID:t1', 'SUMMARY:Pay rent', `DUE;VALUE=DATE:${d}`, 'END:VTODO',
+        'BEGIN:VTODO', 'UID:t2', 'SUMMARY:Call the vet', `DUE;VALUE=DATE:${ago}`, 'END:VTODO',
+        'BEGIN:VTODO', 'UID:t3', 'SUMMARY:Done already', `DUE;VALUE=DATE:${d}`, 'STATUS:COMPLETED', 'END:VTODO',
+        'BEGIN:VTODO', 'UID:t4', 'SUMMARY:Next week', `DUE;VALUE=DATE:${later}`, 'END:VTODO',
+        'END:VCALENDAR'].join('\r\n'));
+    }
     if (u.pathname === '/not-a-cal') return res.end('<html>hello</html>');
     res.statusCode = 404; res.end();
   });
@@ -214,7 +226,51 @@ test('links: your apps and sites on the card, never endless feeds; Join and Map 
   await me.post('/api/today/push', { events: '7:00 PM Dinner' });
   assert.equal((await me.get('/api/today')).body.calendarUrl, 'calshow:', 'sent by the iPhone Shortcut today → open the Calendar app');
   assert.equal(T.calendarHome('https://calendar.google.com/calendar/ical/x/basic.ics', false), 'https://calendar.google.com/calendar/r/day');
-  assert.ok((await me.get('/api/today/settings')).body.linkIdeas.length >= 4);
+  const cat = (await me.get('/api/today/settings')).body.catalog;
+  assert.ok(cat.flatMap((g) => g.apps).length >= 60, 'a catalog of apps to add');
+  for (const a of cat.flatMap((g) => g.apps)) assert.equal(T.checkLink(a.url), a.url, `${a.name} passes the link check as-is`);
+});
+
+test('your apps: ideas open the app you use, events map in your maps app', async () => {
+  const roles = (await me.get('/api/apps')).body.roles;
+  assert.ok(roles.find((r) => r.id === 'music').apps.some((a) => a.id === 'spotify'));
+  assert.equal((await me.put('/api/apps', { role: 'music', app: 'libby' })).status, 400, 'Libby isn’t a music app');
+  assert.equal((await me.put('/api/apps', { role: 'nope', app: 'spotify' })).status, 400);
+  assert.equal((await me.put('/api/apps', { role: 'maps', app: 'apple-maps' })).status, 200);
+  assert.deepEqual((await me.put('/api/apps', { role: 'music', app: 'spotify' })).body.chosen, { maps: 'apple-maps', music: 'spotify' });
+  assert.equal((await me.get('/api/instead')).body.appsChosen, true);
+
+  assert.deepEqual(Apps.ideaLink('album', { music: 'spotify' }), { label: 'Open Spotify', url: 'https://open.spotify.com/' });
+  assert.equal(Apps.ideaLink('bake', { recipes: 'nyt-cooking' }).url, 'https://cooking.nytimes.com/search?q=easy%20bake');
+  assert.equal(Apps.ideaLink('museum', { maps: 'apple-maps' }).url, 'https://maps.apple.com/?q=museum%20near%20me');
+  assert.match(Apps.ideaLink('park', {}).url, /^https:\/\/www\.google\.com\/maps\/search/, 'nearby works before you choose');
+  assert.equal(Apps.ideaLink('chapter', {}), null, 'no book app chosen: no link');
+  assert.equal(Apps.ideaLink('chapter', { books: 'apple-books' }, { apple: false }), null, 'Apple-only links stay off other phones');
+  assert.equal(Apps.ideaLink('walk-block', { music: 'spotify' }), null, 'the walk is without your phone');
+  for (const i of I.IDEAS) Apps.ideaLink(i.id, Object.fromEntries(Apps.ROLES.map((r) => [r.id, Apps.forRole(r.id)[0]?.id])));
+
+  // Pushed events from automation apps (ISO times, places) get Map links in your maps app.
+  const r = await me.post('/api/today/push', { events: [{ title: 'Climbing', start: new Date(clock + 3 * 3600_000).toISOString(), location: 'Brooklyn Boulders' }], reminders: ['Return library book'] });
+  assert.equal(r.status, 200);
+  const t = (await me.get('/api/today')).body;
+  const ev = t.events.find((e) => e.title === 'Climbing');
+  assert.ok(ev && !ev.allDay);
+  assert.equal(ev.mapUrl, 'https://maps.apple.com/?q=Brooklyn%20Boulders');
+  assert.ok(t.reminders.includes('Return library book'));
+  await me.put('/api/apps', { role: 'maps', app: null });
+});
+
+test('up to three calendars, and to-dos due today become reminders', async () => {
+  const two = await me.put('/api/today/settings', { calendarLink: `${fakeBase}/todo.ics` });
+  assert.equal(two.status, 200); assert.equal(two.body.todosToday, 2);
+  assert.equal((await me.put('/api/today/settings', { calendarLink: `${fakeBase}/todo.ics` })).status, 400, 'no duplicates');
+  const st = (await me.get('/api/today/settings')).body;
+  assert.equal(st.calendars.length, 2);
+  const t = (await me.get('/api/today')).body;
+  assert.ok(t.reminders.includes('Pay rent') && t.reminders.includes('Call the vet'));
+  assert.ok(!t.reminders.includes('Done already') && !t.reminders.includes('Next week'));
+  await me.put('/api/today/settings', { removeCalendar: st.calendars[1].id });
+  assert.equal((await me.get('/api/today/settings')).body.calendars.length, 1);
 });
 
 test('calendar events carry Join and Map links', () => {

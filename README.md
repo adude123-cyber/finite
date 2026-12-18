@@ -105,3 +105,13 @@ Pick up to 10 photos, crop (4:5, 1:1 or original; drag to position, pinch or sli
 ## Test run on GitHub Codespaces
 
 `scripts/codespace-up.sh` (on your computer, with `gh auth refresh -h github.com -s codespace` done once) wakes or creates the Codespace, starts Finite, makes port 8787 public and prints an `https://…app.github.dev` address that works on every device. A Codespace sleeps after its idle timeout (30 minutes by default, up to 4 hours in your GitHub Codespaces settings) and visits to Finite don't count as activity, so run the script again when the address stops answering. Data lives in `/workspaces/finite-data` and survives sleeps. For something that stays up, deploy with `render.yaml` instead.
+
+## Your apps and automations
+
+- **Your apps** (Settings → Your apps): pick the app you use for maps, music, podcasts, books, long reads, languages, calls, moving, calm, recipes, puzzles and calendar. Instead ideas then link straight to them (“Read a chapter” → Libby, “Find a park nearby” → your maps), and places on your calendar open in your maps app. The catalog (about 70 apps, `src/apps.js`) uses each app's own web links, which open the installed app on a phone; Apple-only app links are shown only on Apple devices. Endless-feed apps are left out on purpose.
+- **Calendars and to-dos**: up to three calendar links (Google, Outlook, iCloud, Proton, Fastmail, Yahoo, Todoist, TickTick, Nextcloud/CalDAV). To-dos (VTODO) due today or overdue by up to a week show as reminders.
+- **Automations**: `POST /api/today/push` with a key from Today card → Create a key. Works from iPhone Shortcuts, Tasker, Zapier, IFTTT, Make or Home Assistant:
+
+```json
+{ "events": [{ "title": "Climbing", "start": "2026-12-17T18:30:00-05:00", "location": "The gym" }], "reminders": ["Return library book"] }
+```

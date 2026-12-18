@@ -1,6 +1,7 @@
 // The Today card: weather, sun, your calendar, a few headlines. Small, fixed, and then it ends.
 // Pure functions here; fetching and storage live in api.js.
 import * as R from './rules.js';
+import * as A from './apps.js';
 
 // ---------- weather (Open-Meteo, WMO weather codes) ----------
 
@@ -133,6 +134,8 @@ export function parseICS(text) {
   for (const line of lines) {
     if (line === 'BEGIN:VEVENT') { cur = { exdates: [] }; nested = 0; continue; }
     if (line === 'END:VEVENT') { if (cur?.start) events.push(cur); cur = null; continue; }
+    if (line === 'BEGIN:VTODO') { cur = { todo: true, exdates: [] }; nested = 0; continue; } // to-dos (TickTick, Nextcloud…)
+    if (line === 'END:VTODO') { if (cur?.due && cur.title) events.push(cur); cur = null; continue; }
     if (!cur) continue;
     if (line.startsWith('BEGIN:')) { nested++; continue; } // e.g. VALARM
     if (line.startsWith('END:')) { nested--; continue; }
@@ -155,6 +158,9 @@ export function parseICS(text) {
       case 'RECURRENCE-ID': cur.recurrenceId = icsTime(value, params); break;
       case 'UID': cur.uid = value; break;
       case 'STATUS': cur.status = value.trim().toUpperCase(); break;
+      case 'DUE': cur.due = icsTime(value, params); break;
+      case 'COMPLETED': cur.completed = true; break;
+      case 'PERCENT-COMPLETE': if (+value >= 100) cur.completed = true; break;
       default: break;
     }
   }
@@ -236,14 +242,14 @@ function instant(t, userTz) {
 }
 
 /** Events on the user's local `day`, sorted: all-day first, then by start. */
-export function eventsOn(events, day, userTz) {
+export function eventsOn(events, day, userTz, mapsApp) {
   const dayStart = R.zoned(day, 0, userTz).getTime();
   const dayEnd = R.zoned(R.addDays(day, 1), 0, userTz).getTime();
   const moved = new Set(events.filter((e) => e.recurrenceId && e.uid).map((e) => `${e.uid}|${e.recurrenceId.date}`));
   const out = [];
   const seen = new Set();
   for (const e of events) {
-    if (e.status === 'CANCELLED' || !e.start) continue;
+    if (e.todo || e.status === 'CANCELLED' || !e.start) continue;
     const allDay = e.start.minutes == null;
     const recurring = e.rrule && !e.recurrenceId;
     const candidates = recurring
@@ -255,7 +261,7 @@ export function eventsOn(events, day, userTz) {
         const span = Math.max(1, e.end?.minutes === null && e.end?.date ? daysBetween(e.start.date, e.end.date) : 1);
         if (day >= d && daysBetween(d, day) < span) {
           const k = `${title}|all`;
-          if (!seen.has(k)) { seen.add(k); out.push({ title, allDay: true, start: null, end: null, ...eventLinks(e) }); }
+          if (!seen.has(k)) { seen.add(k); out.push({ title, allDay: true, start: null, end: null, ...eventLinks(e, mapsApp) }); }
         }
         continue;
       }
@@ -266,7 +272,7 @@ export function eventsOn(events, day, userTz) {
       else end = start;
       if (start < dayEnd && (end > dayStart || start >= dayStart)) {
         const k = `${title}|${start}`;
-        if (!seen.has(k)) { seen.add(k); out.push({ title, allDay: false, start, end: Math.max(end, start), ...eventLinks(e) }); }
+        if (!seen.has(k)) { seen.add(k); out.push({ title, allDay: false, start, end: Math.max(end, start), ...eventLinks(e, mapsApp) }); }
       }
     }
   }
@@ -275,19 +281,38 @@ export function eventsOn(events, day, userTz) {
 
 // ---------- calendar & reminders pushed by an iPhone Shortcut ----------
 
+
+/** Open to-dos from a calendar feed that are due today or overdue by up to a week, soonest first. Titles only. */
+export function todosOn(events, day, userTz, max = 5) {
+  const due = [];
+  for (const e of events) {
+    if (!e.todo || e.completed || e.status === 'COMPLETED' || e.status === 'CANCELLED') continue;
+    const d = e.due.minutes == null ? e.due.date : R.local(new Date(instant(e.due, userTz)), userTz).day;
+    if (d <= day && daysBetween(d, day) <= 7) due.push({ title: e.title, d });
+  }
+  return due.sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : 0)).slice(0, max).map((x) => x.title);
+}
+
 /**
  * Lines like "9:00 AM Standup", "14:30 – Dentist", "All Day Mum's birthday" or just "Gym".
  * Lines without a time are all-day. Returns minutes after local midnight.
  */
-export function parseLines(input, max = 30) {
+export function parseLines(input, max = 30, tz = 'UTC') {
   const raw = Array.isArray(input) ? input : String(input ?? '').split(/\r?\n/);
   const out = [];
   for (let line of raw) {
+    if (out.length >= max) break;
     if (line && typeof line === 'object') {
-      const title = String(line.title ?? '').trim().slice(0, 120);
+      // From automation apps: { title, time: "9:30" | start: "2026-12-17T09:30:00-05:00", location, allDay }
+      const title = String(line.title ?? line.summary ?? '').trim().slice(0, 120);
       if (!title) continue;
-      const mins = line.time != null ? parseLines([`${line.time} ${title}`])[0]?.minutes ?? null : null;
-      out.push({ title, minutes: line.allDay ? null : mins });
+      let mins = null;
+      if (line.time != null) mins = parseLines([`${line.time} ${title}`])[0]?.minutes ?? null;
+      else if (typeof line.start === 'string' && /T\d{2}:\d{2}/.test(line.start) && !Number.isNaN(Date.parse(line.start))) {
+        mins = R.local(new Date(line.start), tz).minutes;
+      }
+      const location = line.location ? String(line.location).trim().slice(0, 200) : undefined;
+      out.push({ title, minutes: line.allDay ? null : mins, ...(location ? { location } : {}) });
       continue;
     }
     line = String(line).trim();
@@ -345,24 +370,30 @@ export function safeLink(raw) {
 const MEETING = /https:\/\/[^\s<>"']*(zoom\.us\/(j|my|w)\/|meet\.google\.com\/|teams\.microsoft\.com\/l\/meetup-join|teams\.live\.com\/meet\/|webex\.com\/(meet|join)|whereby\.com\/|meet\.jit\.si\/|facetime\.apple\.com\/join)[^\s<>"')\]]*/i;
 
 /** Join (video call) and Map (place) links for a calendar event. */
-export function eventLinks(e) {
+export function eventLinks(e, mapsApp) {
   const out = {};
   const hay = [e.url, e.location, e.description].filter(Boolean).join(' ');
   const join = hay.match(MEETING)?.[0];
   if (join) out.joinUrl = safeLink(join.replace(/[.,;]+$/, ''));
   const loc = e.location && !/^https?:\/\//i.test(e.location) && !MEETING.test(e.location) ? e.location : null;
-  if (loc) out.mapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(loc)}`;
+  if (loc) out.mapUrl = A.mapsSearch(mapsApp, loc);
   if (!out.joinUrl) delete out.joinUrl;
   return out;
 }
 
-/** Where "open your calendar" should go, from how it's connected. */
-export function calendarHome(icsUrl, viaShortcut) {
+/** Where "open your calendar" should go: the calendar app you chose, else a guess from how it's connected. */
+export function calendarHome(icsUrl, viaShortcut, chosen) {
+  if (chosen && A.APP[chosen]?.roles.includes('calendar')) return A.APP[chosen].url;
   if (icsUrl) {
     const host = (() => { try { return new URL(icsUrl).hostname; } catch { return ''; } })();
     if (/google\.com$/.test(host)) return 'https://calendar.google.com/calendar/r/day';
     if (/outlook\.(live|office|office365)\.com$|office\.com$/.test(host)) return 'https://outlook.live.com/calendar/';
-    if (/icloud\.com$/.test(host)) return 'https://www.icloud.com/calendar/';
+    if (/icloud\.com$/.test(host)) return viaShortcut ? 'calshow:' : 'https://www.icloud.com/calendar/';
+    if (/proton\.me$/.test(host)) return 'https://calendar.proton.me/';
+    if (/fastmail\.com$/.test(host)) return 'https://app.fastmail.com/calendar/';
+    if (/yahoo\.com$/.test(host)) return 'https://calendar.yahoo.com/';
+    if (/todoist\.com$/.test(host)) return 'https://app.todoist.com/';
+    if (/ticktick\.com$/.test(host)) return 'https://ticktick.com/webapp';
   }
   return viaShortcut ? 'calshow:' : null; // calshow: opens the Calendar app on iPhone
 }
@@ -370,15 +401,3 @@ export function calendarHome(icsUrl, viaShortcut) {
 export function weatherLink(place, lat, lon) {
   return `https://duckduckgo.com/?q=${encodeURIComponent(`weather ${place || `${lat.toFixed(2)},${lon.toFixed(2)}`}`)}&ia=weather`;
 }
-
-/** One-tap suggestions for "Your links". Plain websites, so they work on every phone. */
-export const LINK_IDEAS = [
-  { label: 'Music', url: 'https://music.apple.com/' },
-  { label: 'Spotify', url: 'https://open.spotify.com/' },
-  { label: 'Maps', url: 'https://maps.google.com/' },
-  { label: 'Library (Libby)', url: 'https://libbyapp.com/' },
-  { label: 'Duolingo', url: 'https://www.duolingo.com/' },
-  { label: 'Podcasts', url: 'https://podcasts.apple.com/' },
-  { label: 'Wikipedia', url: 'https://en.wikipedia.org/wiki/Special:Random' },
-  { label: 'Recipes', url: 'https://www.allrecipes.com/' },
-];

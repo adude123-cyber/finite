@@ -9,7 +9,7 @@ if [ -z "$CS" ]; then
   CS=$(gh codespace create -R "$REPO" -b main --machine basicLinux32gb --idle-timeout 240m --default-permissions)
 fi
 echo "Waking $CS and starting Finite…"
-gh codespace ssh -c "$CS" -- 'cd /workspaces/finite && git pull -q --ff-only || true; sh .devcontainer/start.sh'
+gh codespace ssh -c "$CS" -- 'cd /workspaces/finite && git pull -q --ff-only || true; sh .devcontainer/start.sh restart'
 gh codespace ports visibility 8787:public -c "$CS" >/dev/null
 URL="https://$CS-8787.app.github.dev"
 for i in 1 2 3 4 5 6 7 8 9 10; do

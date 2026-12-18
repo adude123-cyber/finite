@@ -53,6 +53,7 @@ export const IDEAS = [
   { id: 'map', text: 'Look at a map of somewhere you’ve never been', minutes: 10, kind: 'learn', when: 'any', where: 'either' },
   { id: 'museum', text: 'Visit a museum or gallery nearby', minutes: 60, kind: 'learn', when: 'day', where: 'out' },
   { id: 'chess', text: 'Play a game of chess or cards with someone', minutes: 20, kind: 'learn', when: 'any', where: 'either' },
+  { id: 'puzzle', text: 'Do today’s crossword or one chess puzzle, then stop', minutes: 15, kind: 'learn', when: 'any', where: 'either' },
 
   { id: 'breathe', text: 'Breathe slowly: in for four, out for six, ten times', minutes: 2, kind: 'rest', when: 'any', where: 'either' },
   { id: 'nothing', text: 'Sit and do nothing for five minutes', minutes: 5, kind: 'rest', when: 'any', where: 'either' },
@@ -60,6 +61,8 @@ export const IDEAS = [
   { id: 'nap', text: 'Lie down for twenty minutes', minutes: 20, kind: 'rest', when: 'day', where: 'home' },
   { id: 'bath', text: 'Take a long shower or a bath', minutes: 20, kind: 'rest', when: 'evening', where: 'home' },
   { id: 'early-bed', text: 'Go to bed early, phone in another room', minutes: 0, kind: 'rest', when: 'evening', where: 'home' },
+  { id: 'meditate', text: 'Do one ten-minute guided meditation', minutes: 10, kind: 'rest', when: 'any', where: 'home' },
+  { id: 'podcast-walk', text: 'Listen to one podcast episode on a walk', minutes: 30, kind: 'move', when: 'day', where: 'out' },
   { id: 'album', text: 'Listen to a whole album, start to finish', minutes: 40, kind: 'rest', when: 'any', where: 'either' },
 ];
 

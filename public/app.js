@@ -38,7 +38,7 @@ function icon(name) {
 function toast(msg) {
   document.querySelectorAll('.toast').forEach((t) => t.remove());
   const t = h('div', { class: 'toast', role: 'status' }, msg);
-  document.put(body, t);
+  document.body.append(t);
   setTimeout(() => t.remove(), 3000);
 }
 
@@ -159,6 +159,7 @@ async function render() {
       case 'import': view = ImportPage(); break;
       case 'mac': view = await MacPage(); break;
       case 'today': view = await TodaySetupPage(); break;
+      case 'apps': view = await AppsPage(); break;
       case 'share-setup': view = SharePage(); break;
       case 'about': view = AboutPage(); break;
       default: view = h('div', { class: 'page' }, h('h1', {}, 'Not here'), h('a', { href: '#/' }, 'Back to Finite'));
@@ -480,31 +481,48 @@ async function TodaySetupPage() {
   // Calendar
   const link = h('input', { type: 'url', id: 'ics', placeholder: 'https://… or webcal://…', autocomplete: 'off' });
   const shortcutOut = h('div');
-  put(body, h('h2', {}, 'Calendar'),
-    h('h3', {}, 'Option 1: a private calendar link'),
-    s.calendarLink ? h('div', { class: 'row' }, h('span', { style: { flex: 1 } }, `Connected (${s.calendarLink})`), h('button', { class: 'btn ghost', onclick: () => save({ calendarLink: null }, 'Calendar link removed.') }, 'Remove')) : null,
-    h('ul', { class: 'muted small' },
-      h('li', {}, 'Google Calendar (on a computer): Settings → your calendar → “Secret address in iCal format”.'),
-      h('li', {}, 'Outlook: Settings → Calendar → Shared calendars → Publish a calendar → ICS link.'),
-      h('li', {}, 'iCloud: Calendar → share icon next to a calendar → Public Calendar → copy link. Anyone with that link can see that calendar.')),
-    h('form', { class: 'row', style: { flexWrap: 'nowrap' }, onsubmit: (e) => { e.preventDefault(); save({ calendarLink: link.value }, (r) => `Connected. ${r.eventsToday} thing${r.eventsToday === 1 ? '' : 's'} today.`); } },
-      link, h('button', { class: 'btn', type: 'submit' }, 'Connect')),
-    h('p', { class: 'hint' }, 'Finite reads it at most every 15 minutes and only shows today. The link stays on the server and is never shown again, not even to you.'),
-    h('h3', {}, 'Option 2: an iPhone Shortcut (today only)'),
+  const makeKey = async (name) => {
+    const r = await api('POST', '/api/share-token', { name });
+    shortcutOut.replaceChildren(h('div', { class: 'card stack' },
+      h('div', {}, h('label', {}, 'Address'), h('div', { class: 'recovery', style: { fontSize: '.85rem', wordBreak: 'break-all' } }, r.todayEndpoint)),
+      h('div', {}, h('label', {}, 'Authorization header'), h('div', { class: 'recovery', style: { fontSize: '.8rem', wordBreak: 'break-all' } }, `Bearer ${r.token}`)),
+      h('p', { class: 'hint' }, 'Shown once. This key can only send today’s list and save links; it can’t read anything. Remove it any time under Settings → Devices.')));
+  };
+  const full = s.calendars.length >= s.maxCalendars;
+  put(body, h('h2', {}, 'Calendars & to-dos'),
+    h('p', { class: 'muted small' }, `Connect up to ${s.maxCalendars} calendar links (say, home, work and your to-do app). Finite shows only today, and to-dos that are due.`),
+    s.calendars.length ? h('ul', { class: 'list' }, s.calendars.map((c) => h('li', {},
+      h('span', { style: { flex: 1 } }, 'Connected ', h('span', { class: 'hint' }, `(${c.host})`)),
+      h('button', { class: 'btn ghost danger', onclick: () => save({ removeCalendar: c.id }, 'Calendar removed.') }, 'Remove')))) : null,
+    full ? h('p', { class: 'hint' }, 'That’s the most. Remove one to add another.') :
+      h('form', { class: 'row', style: { flexWrap: 'nowrap' }, onsubmit: (e) => { e.preventDefault(); save({ calendarLink: link.value }, (r) => `Connected. ${r.eventsToday} thing${r.eventsToday === 1 ? '' : 's'} today${r.todosToday ? `, ${r.todosToday} to-do${r.todosToday === 1 ? '' : 's'}` : ''}.`); } },
+        link, h('button', { class: 'btn', type: 'submit' }, 'Connect')),
+    h('details', { class: 'how' }, h('summary', {}, 'Where to find your calendar link'),
+      h('ul', { class: 'muted small' },
+        h('li', {}, h('b', {}, 'Google Calendar'), ' (on a computer): Settings → your calendar → “Secret address in iCal format”.'),
+        h('li', {}, h('b', {}, 'Outlook'), ': Settings → Calendar → Shared calendars → Publish a calendar → ICS link.'),
+        h('li', {}, h('b', {}, 'iCloud'), ': Calendar → share icon next to a calendar → Public Calendar → copy link. Anyone with that link can see that calendar, so the Shortcut below is more private.'),
+        h('li', {}, h('b', {}, 'Proton Calendar'), ': Settings → Calendars → Share via link → full view.'),
+        h('li', {}, h('b', {}, 'Fastmail'), ': Settings → Calendars → Edit & share → Share with the world → iCalendar link.'),
+        h('li', {}, h('b', {}, 'Yahoo Calendar'), ': the gear next to a calendar → Share → “Link to import into calendar apps”.'),
+        h('li', {}, h('b', {}, 'Todoist'), ': Settings → Calendar → Calendar subscription URL (tasks with dates show as events).'),
+        h('li', {}, h('b', {}, 'TickTick'), ': Settings → Calendar → Subscribe → “Subscribe to TickTick in other calendars”.'),
+        h('li', {}, h('b', {}, 'Nextcloud and other CalDAV'), ': the calendar’s menu → Copy subscription link (to-dos come through too).'))),
+    h('p', { class: 'hint' }, 'Finite reads them at most every 15 minutes. Links stay on the server and are never shown again, not even to you.'),
+    h('h3', {}, 'Or send today’s list from your phone'),
     h('p', { class: 'muted small' }, 'Sends just today’s events and reminders. Nothing older or later ever leaves your phone.', s.shortcutLastSent ? ` Last sent ${when(s.shortcutLastSent)}.` : ''),
-    h('ol', { class: 'muted small' },
-      h('li', {}, 'Shortcuts → + → “Find Calendar Events” where Start Date is today.'),
-      h('li', {}, 'Add “Repeat with Each”, and inside it a “Text” action: Start Date (formatted as Time, short), a space, then Title. After the loop, “Combine Text” with New Lines.'),
-      h('li', {}, 'Optional: do the same with “Find Reminders” (Due Date is today, not completed) and Title only.'),
-      h('li', {}, 'Add “Get Contents of URL”: the address below, Method POST, Header Authorization = Bearer + your key, Request Body JSON with “events” = the combined text (and “reminders”).'),
-      h('li', {}, 'Automation tab → Time of Day (e.g. 6:00) → run this Shortcut, so it happens every morning.')),
-    h('button', { class: 'btn', onclick: async () => {
-      const r = await api('POST', '/api/share-token', { name: 'Calendar shortcut' });
-      shortcutOut.replaceChildren(h('div', { class: 'card stack' },
-        h('div', {}, h('label', {}, 'Address'), h('div', { class: 'recovery', style: { fontSize: '.85rem', wordBreak: 'break-all' } }, r.todayEndpoint)),
-        h('div', {}, h('label', {}, 'Authorization header'), h('div', { class: 'recovery', style: { fontSize: '.8rem', wordBreak: 'break-all' } }, `Bearer ${r.token}`)),
-        h('p', { class: 'hint' }, 'Shown once. This key can only send today’s list and save links; it can’t read anything.')));
-    } }, 'Create a key'), shortcutOut);
+    h('details', { class: 'how' }, h('summary', {}, 'iPhone: Calendar and Reminders, with Shortcuts'),
+      h('ol', { class: 'muted small' },
+        h('li', {}, 'Shortcuts → + → “Find Calendar Events” where Start Date is today.'),
+        h('li', {}, 'Add “Repeat with Each”, and inside it a “Text” action: Start Date (formatted as Time, short), a space, then Title. After the loop, “Combine Text” with New Lines.'),
+        h('li', {}, 'Optional: do the same with “Find Reminders” (Due Date is today, not completed) and Title only.'),
+        h('li', {}, 'Add “Get Contents of URL”: the address below, Method POST, Header Authorization = Bearer + your key, Request Body JSON with “events” = the combined text (and “reminders”).'),
+        h('li', {}, 'Automation tab → Time of Day (e.g. 6:00) → run this Shortcut, so it happens every morning.'))),
+    h('details', { class: 'how' }, h('summary', {}, 'Android, Zapier, IFTTT, Make, Home Assistant…'),
+      h('p', { class: 'muted small' }, 'Anything that can send a web request works: Tasker or Automate on Android, a Zapier or Make zap from Google Calendar, Notion or Trello, an IFTTT applet, or Home Assistant. Send a POST to the address below with the Authorization header and a JSON body like this:'),
+      h('pre', { class: 'code' }, '{\n  "events": [\n    { "title": "Climbing", "start": "2026-12-17T18:30:00-05:00", "location": "The gym" },\n    { "title": "Mum’s birthday", "allDay": true }\n  ],\n  "reminders": ["Return library book"]\n}'),
+      h('p', { class: 'hint' }, 'Plain text works too: “events” as lines like “9:30 Standup”. Each send replaces today’s list.')),
+    h('button', { class: 'btn', onclick: () => makeKey('Today list') }, 'Create a key'), shortcutOut);
 
   // Your links
   let links = s.links.map((l) => ({ ...l }));
@@ -517,23 +535,34 @@ async function TodaySetupPage() {
   };
   const drawLinks = () => {
     linkList.replaceChildren(...links.map((l, i) => h('li', {},
-      h('div', { style: { flex: 1, minWidth: 0 } }, h('div', {}, l.label), h('div', { class: 'hint', style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, l.url)),
+      h('div', { style: { flex: 1, minWidth: 0 } }, h('div', {}, l.label), h('div', { class: 'hint', style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, /^https?:/.test(l.url) ? l.url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '') : `App link · ${l.url}`)),
       h('button', { class: 'btn ghost', 'aria-label': `Move ${l.label} up`, disabled: i === 0, onclick: () => { const n = [...links]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; saveLinks(n); } }, '↑'),
-      h('button', { class: 'btn ghost danger', onclick: () => saveLinks(links.filter((_, j) => j !== i), 'Removed.') }, 'Remove'))));
-    ideas.replaceChildren(...s.linkIdeas.filter((x) => !links.some((l) => l.url === x.url)).map((x) =>
-      h('button', { class: 'chip', disabled: links.length >= 8, onclick: () => saveLinks([...links, x], `Added ${x.label}.`) }, `+ ${x.label}`)));
+      h('button', { class: 'btn ghost subtle', onclick: () => saveLinks(links.filter((_, j) => j !== i), 'Removed.') }, 'Remove'))));
+    drawCatalog();
   };
-  const ideas = h('div', { class: 'chips' });
+  const ideas = h('div', { class: 'catalog' });
+  const filter = h('input', { type: 'search', id: 'appfilter', placeholder: 'Find an app: music, Libby, chess…', autocomplete: 'off', oninput: () => drawCatalog() });
+  const drawCatalog = () => {
+    const f = filter.value.trim().toLowerCase();
+    const groups = s.catalog.map((g) => ({ ...g, apps: g.apps.filter((a) => (!a.apple || APPLE) && !links.some((l) => l.url === a.url)
+      && (!f || a.name.toLowerCase().includes(f) || g.name.toLowerCase().includes(f))) })).filter((g) => g.apps.length);
+    ideas.replaceChildren(...(groups.length ? groups.map((g) => h('details', { class: 'how', open: !!f },
+      h('summary', {}, g.name, h('span', { class: 'hint' }, ` ${g.apps.length}`)),
+      h('div', { class: 'chips' }, g.apps.map((a) => h('button', { class: 'chip', disabled: links.length >= 8,
+        onclick: () => saveLinks([...links, { label: a.name, url: a.url }], `Added ${a.name}.`) }, `+ ${a.name}`))))) :
+      [h('p', { class: 'hint' }, 'Nothing by that name. Add it below with its website.')]));
+  };
   const lName = h('input', { type: 'text', id: 'linkname', placeholder: 'Name (e.g. Guitar lessons)', maxLength: 40 });
   const lUrl = h('input', { type: 'text', id: 'linkurl', placeholder: 'Website or app link', autocomplete: 'off', autocapitalize: 'none', inputmode: 'url' });
   put(body, h('h2', {}, 'Your links'),
     h('p', { class: 'muted small' }, 'Up to 8 apps or websites you’d rather open: music, maps, a book, your notes, a lesson. They sit on the Today card. Finite won’t link to endless feeds like Instagram, TikTok, Facebook, X or Reddit.'),
-    linkList, ideas,
+    linkList, h('h3', {}, 'Add an app'), filter, ideas,
+    h('h3', {}, 'Or any website or app link'),
     h('form', { class: 'stack', style: { marginTop: '10px' }, onsubmit: (e) => { e.preventDefault(); if (links.length >= 8) { linkErr.textContent = 'Up to 8 links.'; return; }
       saveLinks([...links, { label: lName.value, url: lUrl.value }], 'Added.').then(() => { if (!linkErr.textContent) { lName.value = ''; lUrl.value = ''; } }); } },
       lName, h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, lUrl, h('button', { class: 'btn', type: 'submit' }, 'Add'))),
     linkErr,
-    h('p', { class: 'hint' }, 'App links work too, like spotify: or music://, if the app is on your phone.'));
+    h('p', { class: 'hint' }, 'App links work too, like spotify: or obsidian://, if the app is on your phone. ', h('a', { href: '#/apps' }, 'Choose your apps'), ' so ideas open them too.'));
   drawLinks();
 
   // Headlines & show
@@ -544,6 +573,31 @@ async function TodaySetupPage() {
     h('p', { class: 'hint' }, h('a', { href: '#/outside/sources' }, 'Choose sources'), '. Three a day, and each one opens its article.'),
     h('h2', {}, 'Card'),
     h('div', { class: 'row' }, show, h('label', { for: 'showtoday', style: { margin: 0, fontWeight: 400 } }, 'Show the Today card')));
+  return page;
+}
+
+const APPLE = /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent);
+
+/** Which app you use for each kind of thing. Ideas, calendar places and “open your calendar” follow it. */
+async function AppsPage() {
+  const d = await api('GET', '/api/apps');
+  const page = h('div', {}, topbar('Your apps', { back: '/settings' }));
+  const body = h('div', { class: 'page' });
+  page.append(body);
+  put(body, h('p', { class: 'muted' }, 'Pick the apps you already use. “Read a chapter” then opens your book app, “find a park nearby” opens your maps, and places on your calendar open there too. Nothing is shared with these apps; Finite only makes the links.'));
+  const set = async (role, app, el) => {
+    try {
+      d.chosen = (await api('PUT', '/api/apps', { role, app })).chosen;
+      el.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.app === (d.chosen[role] || ''))));
+    } catch (e) { toast(e.message); }
+  };
+  for (const r of d.roles) {
+    const row = h('div', { class: 'chips', role: 'group', 'aria-label': r.name });
+    const opts = [...r.apps.filter((a) => !a.apple || APPLE || d.chosen[r.id] === a.id), { id: '', name: 'None' }];
+    row.append(...opts.map((a) => h('button', { class: 'chip', 'data-app': a.id, 'aria-pressed': String((d.chosen[r.id] || '') === a.id), onclick: () => set(r.id, a.id || null, row) }, a.name)));
+    put(body, h('section', { class: 'approle' }, h('h3', {}, r.name), h('div', { class: 'hint' }, r.hint), row));
+  }
+  put(body, h('p', { class: 'hint', style: { marginTop: '20px' } }, 'Want an app on the Today card itself? ', h('a', { href: '#/today' }, 'Add it to your links'), '.'));
   return page;
 }
 
@@ -766,10 +820,10 @@ async function ProfilePage(username, self) {
     !self && data.friendsSince ? h('div', { class: 'muted small' }, `Friends since ${new Date(data.friendsSince).toLocaleDateString([], { month: 'long', year: 'numeric' })}`) : null)));
 
   if (self) {
-    put(body, h('div', { class: 'row', style: { marginBottom: '16px' } },
+    put(body, h('div', { class: 'row tight', style: { marginBottom: '16px' } },
       h('button', { class: 'btn primary', onclick: invite }, 'Invite a friend'),
-      h('a', { class: 'btn', href: '#/import' }, 'Bring your photos'),
-      h('a', { class: 'btn ghost', href: '#/circles' }, 'Circles')));
+      h('a', { class: 'btn', href: '#/import' }, 'Import photos'),
+      h('a', { class: 'btn', href: '#/circles' }, 'Circles')));
     put(body, await macCard());
   } else {
     put(body, h('p', { class: 'muted small' }, 'Opening a post you haven’t seen counts toward today’s limit.'));
@@ -842,7 +896,7 @@ async function SettingsPage() {
   const [bm, bd] = (me.user.birthday || '-').split('-');
   const month = h('select', { 'aria-label': 'Birthday month' }, h('option', { value: '' }, 'Month'), Array.from({ length: 12 }, (_, i) => h('option', { value: String(i + 1).padStart(2, '0'), selected: bm === String(i + 1).padStart(2, '0') }, new Date(2000, i, 1).toLocaleString([], { month: 'long' }))));
   const day = h('select', { 'aria-label': 'Birthday day' }, h('option', { value: '' }, 'Day'), Array.from({ length: 31 }, (_, i) => h('option', { value: String(i + 1).padStart(2, '0'), selected: bd === String(i + 1).padStart(2, '0') }, i + 1)));
-  put(body, h('h1', {}, 'Settings'), h('h2', {}, 'Profile'),
+  put(body, h('h2', { style: { marginTop: '4px' } }, 'Profile'),
     h('div', { class: 'field' }, h('label', {}, 'Name'), name), h('div', { class: 'field' }, h('label', {}, 'Bio'), bio),
     h('div', { class: 'field' }, h('label', {}, 'Birthday'), h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, month, day), h('div', { class: 'hint' }, 'Optional. Friends get a nudge to text you. No year, no wall posts.')),
     h('button', { class: 'btn', onclick: async () => {
@@ -878,7 +932,8 @@ async function SettingsPage() {
   put(body, h('h2', {}, 'Everything else'), h('ul', { class: 'list' },
     link('#/friends', 'Friends'), link('#/circles', 'Circles & shared albums', 'Choose who sees each post'),
     link('#/import', 'Bring your photos', 'Import from Instagram or Facebook'),
-    link('#/today', 'Today card', 'Weather, calendar and headlines at the top of each delivery'),
+    link('#/today', 'Today card', 'Weather, calendars, to-dos, headlines and your links'),
+    link('#/apps', 'Your apps', 'The maps, music, books and other apps ideas should open'),
     link('#/mac', 'Link your Mac', 'Pair Longform, the blocker'),
     link('#/share-setup', 'Save from your phone', 'Share links from any app into Outside'),
     link('#/outside/sources', 'Outside sources'),
@@ -915,7 +970,7 @@ async function FriendsPage() {
       h('button', { class: 'btn ghost', onclick: async () => { await api('DELETE', `/api/friends/requests/${f.id}`); render(); } }, 'Ignore'))))) : null,
     h('h2', {}, 'Friends'),
     friends.length ? h('ul', { class: 'list' }, friends.map((f) => person(f,
-      h('button', { class: 'btn ghost danger', onclick: async () => { if (confirm(`Remove ${f.displayName}? You’ll stop seeing each other’s posts and plans.`)) { await api('DELETE', `/api/friends/${f.id}`); render(); } } }, 'Remove')))) :
+      h('button', { class: 'btn ghost subtle', 'aria-label': `Remove ${f.displayName}`, onclick: async () => { if (confirm(`Remove ${f.displayName}? You’ll stop seeing each other’s posts and plans.`)) { await api('DELETE', `/api/friends/${f.id}`); render(); } } }, 'Remove')))) :
       h('p', { class: 'muted' }, 'No friends yet. Add the people you’d actually call.'),
     reqs.outgoing.length ? h('div', {}, h('h2', {}, 'Waiting for them'), h('ul', { class: 'list' }, reqs.outgoing.map((f) => person(f,
       h('button', { class: 'btn ghost', onclick: async () => { await api('DELETE', `/api/friends/requests/${f.id}`); render(); } }, 'Cancel'))))) : null));
@@ -947,7 +1002,7 @@ async function InsteadPage(params) {
       document.querySelectorAll('.toast').forEach((t) => t.remove());
       const t = h('div', { class: 'toast', role: 'status' }, 'Nice. That counts. ',
         h('a', { href: `#/post?instead=${r.done.id}`, style: { color: 'inherit', fontWeight: 600 } }, 'Add a photo'));
-      document.put(body, t);
+      document.body.append(t);
       setTimeout(() => t.remove(), 6000);
       setTimeout(render, 450);
     } catch (e) { toast(e.message); }
@@ -989,12 +1044,15 @@ async function InsteadPage(params) {
     h('div', { class: 'ideas' }, d.ideas.map((i) => {
       const card = h('article', { class: 'idea' },
         h('div', { class: 'meta' }, h('span', { class: 'pill' }, i.kindName), h('span', { class: 'hint' }, dur(i.minutes))),
-        h('p', {}, fillAt(i.text, i.at)), i.why ? h('div', { class: 'hint', style: { marginTop: '-8px', marginBottom: '12px' } }, i.why) : null);
+        h('p', {}, fillAt(i.text, i.at)), i.why ? h('div', { class: 'hint', style: { marginTop: '-8px', marginBottom: '12px' } }, i.why) : null,
+        i.link ? h('div', { class: 'idea-go' }, out(i.link.url, `${i.link.label} ↗`)) : null);
       card.append(h('button', { class: 'btn primary', onclick: () => did({ ideaId: i.id }, card) }, 'I did this'));
       return card;
     })),
-    d.shufflesLeft > 0 ? h('a', { class: 'btn ghost', href: `#/instead?shuffle=${d.shuffle + 1}` }, `Show me others (${d.shufflesLeft} left)`) :
-      h('p', { class: 'hint' }, 'That’s all the shuffles for now. Pick one.'));
+    h('div', { class: 'row' },
+      d.shufflesLeft > 0 ? h('a', { class: 'btn ghost', href: `#/instead?shuffle=${d.shuffle + 1}` }, `Show me others (${d.shufflesLeft} left)`) :
+        h('span', { class: 'hint' }, 'That’s all the shuffles for now. Pick one.'),
+      d.appsChosen ? null : h('a', { class: 'hint', href: '#/apps', style: { marginLeft: 'auto' } }, 'Choose your apps so ideas open them')));
 
   // Your own list
   const mineBox = h('div');

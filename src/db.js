@@ -237,6 +237,18 @@ export function open(dataDir) {
       reminders TEXT NOT NULL DEFAULT '[]',
       updated_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS today_calendars (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      idx INTEGER NOT NULL,
+      url TEXT NOT NULL,           -- private calendar link: never sent back to the browser
+      PRIMARY KEY (user_id, idx)
+    );
+    CREATE TABLE IF NOT EXISTS app_prefs (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      role TEXT NOT NULL,          -- maps, music, books… (src/apps.js ROLES)
+      app_id TEXT NOT NULL,
+      PRIMARY KEY (user_id, role)
+    );
     CREATE TABLE IF NOT EXISTS instead_prefs (
       user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       share INTEGER NOT NULL DEFAULT 1
@@ -252,6 +264,9 @@ export function open(dataDir) {
   const cols = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
   if (!cols('posts').includes('instead_text')) db.exec('ALTER TABLE posts ADD COLUMN instead_text TEXT');
   if (!cols('instead_done').includes('post_id')) db.exec('ALTER TABLE instead_done ADD COLUMN post_id INTEGER REFERENCES posts(id) ON DELETE SET NULL');
+  // One calendar link became up to three.
+  db.exec(`INSERT OR IGNORE INTO today_calendars (user_id, idx, url) SELECT user_id, 0, ics_url FROM today_prefs WHERE ics_url IS NOT NULL;
+           UPDATE today_prefs SET ics_url = NULL WHERE ics_url IS NOT NULL;`);
   return db;
 }
 

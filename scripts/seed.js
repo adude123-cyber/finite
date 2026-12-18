@@ -120,6 +120,7 @@ await c.maya('POST', '/api/plans', { text: 'Sunday pottery session, I have extra
 await c.sam('POST', '/api/plans', { text: 'Soup night. Bring bread', place: 'Sam’s place', startsAt: (() => { const d = new Date(Date.now() + 86400_000); d.setHours(19, 0, 0, 0); return d.toISOString(); })() });
 await you('PUT', '/api/today/settings', { place: { name: 'Brooklyn', lat: 40.65, lon: -73.95 }, unit: 'f' });
 await you('PUT', '/api/today/links', { items: [{ label: 'Guitar lesson', url: 'https://www.justinguitar.com/' }, { label: 'Library', url: 'https://libbyapp.com/' }, { label: 'Music', url: 'https://music.apple.com/' }] });
+for (const [role, app] of [['maps', 'google-maps'], ['music', 'spotify'], ['books', 'libby'], ['recipes', 'nyt-cooking'], ['games', 'lichess']]) await you('PUT', '/api/apps', { role, app });
 await you('PUT', '/api/instead/mine', { items: ['Practice guitar', 'Text an old friend', 'Walk to the bakery'] });
 await you('POST', '/api/instead/done', { ideaId: 'tea' });
 await you('POST', '/api/outside/save', { url: 'https://en.wikipedia.org/wiki/Slow_movement_(culture)', title: 'The Slow Movement (Wikipedia)' });

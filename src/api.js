@@ -7,6 +7,7 @@ import * as A from './auth.js';
 import * as F from './feeds.js';
 import * as I from './ideas.js';
 import * as T from './today.js';
+import * as Apps from './apps.js';
 
 const DAY = 86400_000;
 const SESSION_DAYS = 90;
@@ -426,10 +427,14 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     });
   }
 
-  function suggestions(u, shuffle, ctx = {}) {
+  const appPrefs = (u) => Object.fromEntries(q('SELECT role, app_id FROM app_prefs WHERE user_id = ?').all(u.id).map((r) => [r.role, r.app_id]));
+  const isApple = (req) => /iPhone|iPad|iPod|Macintosh/.test(req?.headers?.['user-agent'] || '');
+
+  function suggestions(u, shuffle, ctx = {}, req = null) {
     const day = today(u);
+    const prefs = appPrefs(u), apple = isApple(req);
     const doneToday = q('SELECT idea_id FROM instead_done WHERE user_id = ? AND local_day = ? AND idea_id IS NOT NULL').all(u.id, day).map((r) => r.idea_id);
-    return I.pick({ userId: u.id, day, hour: R.local(now(), u.tz).hh, shuffle, doneToday, ctx }).map((i) => ({ ...i, kindName: I.KINDS[i.kind] }));
+    return I.pick({ userId: u.id, day, hour: R.local(now(), u.tz).hh, shuffle, doneToday, ctx }).map((i) => ({ ...i, kindName: I.KINDS[i.kind], link: Apps.ideaLink(i.id, prefs, { apple }) }));
   }
 
   // ---------- Today: weather, sun, calendar, headlines ----------
@@ -453,25 +458,36 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     catch (e) { log(`weather: ${e.message}`); return null; }
   }
 
-  async function calendarFor(u, p) {
+  const MAX_CALENDARS = 3;
+  const calendarsOf = (u) => q('SELECT idx, url FROM today_calendars WHERE user_id = ? ORDER BY idx').all(u.id);
+  const hostOf = (link) => { try { return new URL(link).hostname; } catch { return ''; } };
+  const readICS = (u, link) => cached(`ics|${u.id}|${link}`, 15 * 60_000, async () => T.parseICS((await fetcher(link, { timeoutMs: 6000, maxBytes: 5 * 1024 * 1024 })).body));
+
+  async function calendarFor(u, maps) {
     const day = today(u);
     const items = [];
-    let error = null;
-    if (p.ics_url) {
-      try {
-        const evs = await cached(`ics|${u.id}|${p.ics_url}`, 15 * 60_000, async () => T.parseICS((await fetcher(p.ics_url, { timeoutMs: 6000, maxBytes: 5 * 1024 * 1024 })).body));
-        items.push(...T.eventsOn(evs, day, u.tz));
-      } catch (e) { error = 'Couldn’t read your calendar link just now.'; log(`ics: ${e.message}`); }
+    const reminders = [];
+    const failed = [];
+    const cals = calendarsOf(u);
+    const parsed = await Promise.all(cals.map((c) => readICS(u, c.url).catch((e) => { log(`ics: ${e.message}`); failed.push(hostOf(c.url)); return null; })));
+    for (const evs of parsed) {
+      if (!evs) continue;
+      for (const e of T.eventsOn(evs, day, u.tz, maps)) if (!items.some((x) => x.title === e.title && x.start === e.start)) items.push(e);
+      for (const t of T.todosOn(evs, day, u.tz)) if (!reminders.includes(t)) reminders.push(t);
     }
     const pushed = q('SELECT * FROM today_pushed WHERE user_id = ? AND local_day = ?').get(u.id, day);
     if (pushed) {
       for (const ev of JSON.parse(pushed.events)) {
         const start = ev.minutes == null ? null : R.zoned(day, ev.minutes, u.tz).getTime();
-        if (!items.some((x) => x.title === ev.title && x.start === start)) items.push({ title: ev.title, allDay: start == null, start, end: start });
+        if (!items.some((x) => x.title === ev.title && x.start === start)) {
+          items.push({ title: ev.title, allDay: start == null, start, end: start, ...T.eventLinks({ location: ev.location }, maps) });
+        }
       }
+      for (const r of JSON.parse(pushed.reminders)) if (!reminders.includes(r)) reminders.push(r);
     }
     items.sort((a, b) => (a.allDay === b.allDay ? (a.start ?? 0) - (b.start ?? 0) : a.allDay ? -1 : 1));
-    return { items, reminders: pushed ? JSON.parse(pushed.reminders) : [], connected: !!(p.ics_url || pushed), error };
+    const error = failed.length ? `Couldn’t read ${failed.length === cals.length && cals.length === 1 ? 'your calendar link' : failed.join(', ')} just now.` : null;
+    return { items, reminders: reminders.slice(0, 8), connected: !!(cals.length || pushed), error, firstLink: cals[0]?.url ?? null, pushed: !!pushed };
   }
 
   function headlinesFor(u) {
@@ -494,7 +510,8 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     const p = todayPrefs(u);
     const n = now().getTime();
     const day = today(u);
-    const [weather, cal] = await Promise.all([weatherFor(p), calendarFor(u, p)]);
+    const prefs = appPrefs(u);
+    const [weather, cal] = await Promise.all([weatherFor(p), calendarFor(u, prefs.maps)]);
     const sun = p.lat != null ? T.sunTimes(day, p.lat, p.lon) : null;
     const upcoming = cal.items.filter((e) => e.allDay || (e.end ?? e.start) > n);
     const nextTimed = upcoming.find((e) => !e.allDay && e.start > n);
@@ -517,7 +534,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       headlines: p.headlines ? headlinesFor(u) : [],
       links: linksOf(u),
       weatherUrl: p.lat != null ? T.weatherLink(p.place_name, p.lat, p.lon) : null,
-      calendarUrl: T.calendarHome(p.ics_url, !!q('SELECT 1 FROM today_pushed WHERE user_id = ? AND local_day = ?').get(u.id, day)),
+      calendarUrl: T.calendarHome(cal.firstLink, cal.pushed, prefs.calendar),
       setUp: !!(p.place_name || cal.connected || linksOf(u).length),
       ctx,
     };
@@ -528,10 +545,10 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
   route('GET', '/api/today/settings', ({ u }) => {
     const p = todayPrefs(u);
     const pushed = q('SELECT updated_at FROM today_pushed WHERE user_id = ?').get(u.id);
-    let icsHost = null;
-    try { icsHost = p.ics_url ? new URL(p.ics_url).hostname : null; } catch { /* stored links are always valid */ }
+    const calendars = calendarsOf(u).map((c) => ({ id: c.idx, host: hostOf(c.url) })); // hosts only: the links stay secret
     return { place: p.place_name ? { name: p.place_name, lat: p.lat, lon: p.lon } : null, unit: p.unit, headlines: !!p.headlines, show: !!p.show,
-      calendarLink: icsHost, shortcutLastSent: pushed?.updated_at ?? null, links: linksOf(u), linkIdeas: T.LINK_IDEAS };
+      calendarLink: calendars[0]?.host ?? null, calendars, maxCalendars: MAX_CALENDARS,
+      shortcutLastSent: pushed?.updated_at ?? null, links: linksOf(u), catalog: Apps.catalog() };
   });
 
   route('GET', '/api/today/places', async ({ u, url }) => {
@@ -556,19 +573,27 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     if ('unit' in b) q('UPDATE today_prefs SET unit = ? WHERE user_id = ?').run(b.unit === 'f' ? 'f' : 'c', u.id);
     if ('headlines' in b) q('UPDATE today_prefs SET headlines = ? WHERE user_id = ?').run(b.headlines ? 1 : 0, u.id);
     if ('show' in b) q('UPDATE today_prefs SET show = ? WHERE user_id = ?').run(b.show ? 1 : 0, u.id);
+    if ('removeCalendar' in b) {
+      q('DELETE FROM today_calendars WHERE user_id = ? AND idx = ?').run(u.id, Number(b.removeCalendar));
+      for (const k of todayCache.keys()) if (k.startsWith(`ics|${u.id}|`)) todayCache.delete(k);
+    }
     if ('calendarLink' in b) {
-      if (!b.calendarLink) q('UPDATE today_prefs SET ics_url = NULL WHERE user_id = ?').run(u.id);
+      if (!b.calendarLink) q('DELETE FROM today_calendars WHERE user_id = ?').run(u.id);
       else {
         let link = String(b.calendarLink).trim().replace(/^webcals?:\/\//i, 'https://');
         try { link = new URL(link).href; } catch { throw bad('That doesn’t look like a link.'); }
+        const have = calendarsOf(u);
+        if (have.some((c) => c.url === link)) throw bad('That calendar is already connected.');
+        if (have.length >= MAX_CALENDARS) throw bad(`Up to ${MAX_CALENDARS} calendars. Remove one first.`);
         let body;
         try { body = (await fetcher(link, { timeoutMs: 8000, maxBytes: 5 * 1024 * 1024 })).body; }
         catch (e) { throw bad(e instanceof F.FetchError ? e.message : 'Couldn’t open that link.'); }
-        if (!/BEGIN:VCALENDAR/.test(body)) throw bad('That link isn’t a calendar. Look for the “secret address in iCal format”.');
+        if (!/BEGIN:VCALENDAR/.test(body)) throw bad('That link isn’t a calendar. Look for the “secret address in iCal format” or an “.ics” link.');
         const events = T.parseICS(body);
-        q('UPDATE today_prefs SET ics_url = ? WHERE user_id = ?').run(link, u.id);
+        const idx = have.length ? Math.max(...have.map((c) => c.idx)) + 1 : 0;
+        q('INSERT INTO today_calendars (user_id, idx, url) VALUES (?, ?, ?)').run(u.id, idx, link);
         for (const k of todayCache.keys()) if (k.startsWith(`ics|${u.id}|`)) todayCache.delete(k);
-        return { ok: true, eventsToday: T.eventsOn(events, today(u), u.tz).length };
+        return { ok: true, eventsToday: T.eventsOn(events, today(u), u.tz).length, todosToday: T.todosOn(events, today(u), u.tz).length };
       }
     }
     return { ok: true };
@@ -591,12 +616,29 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     return { links: linksOf(u) };
   });
 
+  // Your apps: which one you use for maps, music, books… Ideas and links open them.
+  route('GET', '/api/apps', ({ u }) => ({
+    roles: Apps.ROLES.map((r) => ({ ...r, apps: Apps.forRole(r.id).map(({ id, name, apple }) => ({ id, name, ...(apple ? { apple } : {}) })) })),
+    chosen: appPrefs(u),
+  }));
+  route('PUT', '/api/apps', async ({ req, u }) => {
+    const b = await json(req);
+    const role = String(b.role || '');
+    if (!Apps.ROLES.some((r) => r.id === role)) throw bad('Unknown kind of app.');
+    if (!b.app) q('DELETE FROM app_prefs WHERE user_id = ? AND role = ?').run(u.id, role);
+    else {
+      if (!Apps.fits(role, String(b.app))) throw bad('That app doesn’t do that.');
+      q('INSERT INTO app_prefs (user_id, role, app_id) VALUES (?, ?, ?) ON CONFLICT (user_id, role) DO UPDATE SET app_id = excluded.app_id').run(u.id, role, String(b.app));
+    }
+    return { chosen: appPrefs(u) };
+  });
+
   // The iPhone Shortcut sends today's events and reminders. They're only shown today.
   route('POST', '/api/today/push', { auth: 'share-or-session' }, async ({ req, u }) => {
     if (!limiter.allow(`push:${u.id}`, 60, 3600_000)) throw new HttpError(429, 'Too many updates. Try again in a bit.');
     const b = await json(req);
-    const events = T.parseLines(b.events ?? '', 30);
-    const reminders = T.parseLines(b.reminders ?? '', 20).map((r) => r.title);
+    const events = T.parseLines(b.events ?? '', 30, u.tz);
+    const reminders = T.parseLines(b.reminders ?? '', 20, u.tz).map((r) => r.title);
     q(`INSERT INTO today_pushed (user_id, local_day, events, reminders, updated_at) VALUES (?, ?, ?, ?, ?)
        ON CONFLICT (user_id) DO UPDATE SET local_day = excluded.local_day, events = excluded.events, reminders = excluded.reminders, updated_at = excluded.updated_at`)
       .run(u.id, today(u), JSON.stringify(events), JSON.stringify(reminders), ms());
@@ -622,12 +664,12 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     return { share: !!b.share };
   });
 
-  route('GET', '/api/instead', async ({ u, url }) => {
+  route('GET', '/api/instead', async ({ req, u, url }) => {
     const shuffle = Math.max(0, Math.min(MAX_SHUFFLES, Number(url.searchParams.get('shuffle')) || 0));
     const card = await todayCard(u).catch(() => null);
     return {
       today: card,
-      ideas: suggestions(u, shuffle, card?.ctx), note: I.contextNote(card?.ctx), shuffle, shufflesLeft: MAX_SHUFFLES - shuffle,
+      ideas: suggestions(u, shuffle, card?.ctx, req), note: I.contextNote(card?.ctx), shuffle, shufflesLeft: MAX_SHUFFLES - shuffle,
       mine: q('SELECT text FROM instead_mine WHERE user_id = ? ORDER BY idx').all(u.id).map((r) => r.text),
       done: q('SELECT * FROM instead_done WHERE user_id = ? AND local_day = ? ORDER BY created_at').all(u.id, today(u)).map(doneDTO),
       plans: plansFor(u),
@@ -635,6 +677,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       share: sharesInstead(u.id),
       stats: insteadStats(u),
       kinds: I.KINDS,
+      appsChosen: q('SELECT COUNT(*) AS n FROM app_prefs WHERE user_id = ?').get(u.id).n > 0,
     };
   });
 
