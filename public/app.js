@@ -395,8 +395,26 @@ async function HomePage() {
   return page;
 }
 
+/** Your friends across the top of the feed. A ring means they have something new. Friends only: no suggestions, ever. */
+function friendsRow(friends, items, me) {
+  const firstPost = new Map();
+  for (const it of items) if (it.post && it.kind !== 'memory' && !firstPost.has(it.post.author.username)) firstPost.set(it.post.author.username, it.post.id);
+  const order = [...firstPost.keys()];
+  const ordered = [...friends.filter((x) => firstPost.has(x.username)).sort((a, b) => order.indexOf(a.username) - order.indexOf(b.username)),
+    ...friends.filter((x) => !firstPost.has(x.username))];
+  const person = (u, { href, onclick, fresh, label, extra }) => h(href ? 'a' : 'button', { class: `friend${fresh ? ' fresh' : ''}`, ...(href ? { href } : { type: 'button', onclick }),
+    'aria-label': fresh ? `${u.displayName}, new post` : label || u.displayName },
+    h('span', { class: 'ring' }, avatar(u, 58), extra || null), h('span', { class: 'fname' }, label || u.displayName.split(' ')[0]));
+  return h('nav', { class: 'friends-row', 'aria-label': 'Your friends' },
+    me ? person(me, { href: '#/post', label: 'You', extra: me.postedToday ? null : h('span', { class: 'plus', 'aria-hidden': 'true' }, '+') }) : null,
+    ordered.map((u) => firstPost.has(u.username)
+      ? person(u, { fresh: true, onclick: () => document.querySelector(`.post[data-id="${firstPost.get(u.username)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }) })
+      : person(u, { href: `#/u/${encodeURIComponent(u.username)}` })),
+    friends.length ? null : h('a', { class: 'friend', href: '#/friends' }, h('span', { class: 'ring add' }, '+'), h('span', { class: 'fname' }, 'Add friends')));
+}
+
 async function FeedPage() {
-  const f = await api('GET', '/api/feed');
+  const [f, friends, me] = await Promise.all([api('GET', '/api/feed'), api('GET', '/api/friends').catch(() => []), api('GET', '/api/me').catch(() => null)]);
   const postsTotal = f.items.filter((i) => i.post && i.kind !== 'memory').length;
   let seen = 0;
   const progress = h('div', { class: 'progress', 'aria-live': 'polite' });
@@ -405,6 +423,7 @@ async function FeedPage() {
   const page = h('div', {}, topbar('Friends', { back: '/', right: progress }));
   const list = h('div', { class: 'feed' });
   page.append(list);
+  list.append(friendsRow(friends, f.items, me && { ...me.user, postedToday: me.postedToday }));
 
   if (f.state === 'bedtime') {
     list.append(endCard('Finite is resting.', `Back at ${timeFmt(f.until)}. Sleep well.`, f));
