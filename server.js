@@ -16,10 +16,12 @@ const app = createApp({
   // Anyone can make an account and add friends by username. Set FINITE_INVITE_ONLY=1 for a private Finite.
   openSignup: process.env.FINITE_INVITE_ONLY !== '1',
   downloadURL: process.env.FINITE_DOWNLOAD_URL || null,
+  // FINITE_NO_DELIVERIES=1: test mode, posts show right away instead of on the hour.
+  instantDelivery: process.env.FINITE_NO_DELIVERIES === '1',
 });
 const server = http.createServer((req, res) => app.handle(req, res));
 server.listen(port, host, () => {
-  console.log(`Finite on http://localhost:${port}  (data: ${dataDir}${offset ? `, clock: ${now().toISOString()}` : ''})`);
+  console.log(`Finite on http://localhost:${port}  (data: ${dataDir}${offset ? `, clock: ${now().toISOString()}` : ''}${process.env.FINITE_NO_DELIVERIES === '1' ? ', no deliveries: posts show right away' : ''})`);
 });
 
 const fetchSources = () => app.fetchAllSources().catch((e) => console.error('source fetch', e));

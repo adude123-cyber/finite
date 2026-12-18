@@ -115,3 +115,7 @@ Pick up to 10 photos, crop (4:5, 1:1 or original; drag to position, pinch or sli
 ```json
 { "events": [{ "title": "Climbing", "start": "2026-12-17T18:30:00-05:00", "location": "The gym" }], "reminders": ["Return library book"] }
 ```
+
+## Test mode: no deliveries
+
+Set `FINITE_NO_DELIVERIES=1` and friends' posts (and Outside items) show up the moment they're posted instead of on the hour, which makes trying things with friends quick. In the Codespace: `scripts/codespace-up.sh test` turns it on and `scripts/codespace-up.sh normal` turns it off.

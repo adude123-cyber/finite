@@ -49,8 +49,10 @@ export function inspectJpeg(buf) {
 // ---------- app ----------
 
 export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch = false, openSignup = false, downloadURL = null, log = console.log,
-  weatherBase = 'https://api.open-meteo.com', geoBase = 'https://geocoding-api.open-meteo.com' } = {}) {
+  weatherBase = 'https://api.open-meteo.com', geoBase = 'https://geocoding-api.open-meteo.com', instantDelivery = false } = {}) {
   const db = open(dataDir);
+  // Test mode: no deliveries. Friends' posts and Outside items show as soon as they exist.
+  const RD = instantDelivery ? { lastDelivery: (n) => new Date(n.getTime() + 1), nextDelivery: () => null } : R;
   const photoDir = path.join(dataDir, 'photos');
   const publicDir = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'public');
   const limiter = new A.RateLimiter();
@@ -140,7 +142,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
 
   function unseenDelivered(u, s, limit = 1000) {
     const t = ms();
-    const ld = R.lastDelivery(now(), u.tz, s.deliveries).getTime();
+    const ld = RD.lastDelivery(now(), u.tz, s.deliveries).getTime();
     return q(`SELECT p.* FROM posts p
       WHERE p.imported = 0 AND p.user_id != $me AND p.created_at < $ld AND p.created_at >= $since
         AND NOT EXISTS (SELECT 1 FROM views v WHERE v.user_id = $me AND v.post_id = p.id)
@@ -151,10 +153,10 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
   function feed(u) {
     const { settings: s } = settingsOf(u);
     const n = now();
-    const nd = R.nextDelivery(n, u.tz, s.deliveries);
+    const nd = RD.nextDelivery(n, u.tz, s.deliveries);
     const base = {
       limit: s.dailyLimit, used: viewsToday(u), nextDelivery: nd?.toISOString(),
-      lastDelivery: R.lastDelivery(n, u.tz, s.deliveries).toISOString(),
+      lastDelivery: RD.lastDelivery(n, u.tz, s.deliveries).toISOString(),
       timeToday: presence(u, 'app'), macReaches: q('SELECT reaches FROM mac_days WHERE user_id = ? AND date = ?').get(u.id, today(u))?.reaches ?? null,
     };
     if (R.isBedtime(n, u.tz, s.bedtime)) return { ...base, state: 'bedtime', until: R.bedtimeEnds(n, u.tz, s.bedtime).toISOString(), items: [] };
@@ -206,13 +208,13 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     const { settings: s } = settingsOf(u);
     const n = now();
     const used = presence(u, 'outside');
-    const base = { limitSec: s.outsideMinutes * 60, usedSec: used, nextDelivery: R.nextDelivery(n, u.tz, s.deliveries)?.toISOString() };
+    const base = { limitSec: s.outsideMinutes * 60, usedSec: used, nextDelivery: RD.nextDelivery(n, u.tz, s.deliveries)?.toISOString() };
     if (R.isBedtime(n, u.tz, s.bedtime)) return { ...base, state: 'bedtime' };
     if (s.outsideMinutes === 0) return { ...base, state: 'off' };
     const friendsLeft = viewsToday(u) < s.dailyLimit ? unseenDelivered(u, s, 50).length : 0;
     if (friendsLeft > 0) return { ...base, state: 'friends-first', friendsLeft };
     if (used >= s.outsideMinutes * 60) return { ...base, state: 'timeup' };
-    const ld = R.lastDelivery(n, u.tz, s.deliveries).getTime();
+    const ld = RD.lastDelivery(n, u.tz, s.deliveries).getTime();
     const sources = q('SELECT s.* FROM user_sources us JOIN sources s ON s.id = us.source_id WHERE us.user_id = ? ORDER BY s.title').all(u.id);
     const groups = sources.map((src) => ({
       source: { id: src.id, title: src.title, siteUrl: src.site_url },
@@ -492,7 +494,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
 
   function headlinesFor(u) {
     const { settings: s } = settingsOf(u);
-    const ld = R.lastDelivery(now(), u.tz, s.deliveries).getTime();
+    const ld = RD.lastDelivery(now(), u.tz, s.deliveries).getTime();
     const rows = q(`SELECT i.title, i.link, s.title AS source FROM source_items i
       JOIN user_sources us ON us.source_id = i.source_id AND us.user_id = ?
       JOIN sources s ON s.id = i.source_id
@@ -845,7 +847,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       settings, pending,
       today: { views: viewsToday(u), limit: settings.dailyLimit, appSec: presence(u, 'app'), outsideSec: presence(u, 'outside') },
       postedToday: !!q('SELECT 1 FROM posts WHERE user_id = ? AND local_day = ? AND imported = 0 AND album_circle_id IS NULL AND instead_text IS NULL').get(u.id, today(u)),
-      nextDelivery: R.nextDelivery(n, u.tz, settings.deliveries)?.toISOString(),
+      nextDelivery: RD.nextDelivery(n, u.tz, settings.deliveries)?.toISOString(),
     };
   });
 
@@ -970,7 +972,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       return pid;
     });
     const { settings } = settingsOf(u);
-    return { id, deliversAt: R.nextDelivery(now(), u.tz, settings.deliveries)?.toISOString() };
+    return { id, deliversAt: RD.nextDelivery(now(), u.tz, settings.deliveries)?.toISOString() };
   });
 
   route('POST', '/api/import/post', async ({ req, u }) => {
@@ -1023,7 +1025,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       AND ($owner = $me OR p.circle_id IS NULL OR EXISTS (SELECT 1 FROM circle_members cm WHERE cm.circle_id = p.circle_id AND cm.user_id = $me))
       ORDER BY COALESCE(p.taken_at, p.created_at) DESC LIMIT 600`).all({ owner: t.id, me: u.id });
     const { settings } = settingsOf(u);
-    const ld = R.lastDelivery(now(), u.tz, settings.deliveries).getTime();
+    const ld = RD.lastDelivery(now(), u.tz, settings.deliveries).getTime();
     return {
       user: userDTO(t, u.id), isSelf: t.id === u.id,
       friendsSince: t.id === u.id ? null : q('SELECT created_at FROM friendships WHERE user_id = ? AND friend_id = ?').get(u.id, t.id)?.created_at,
@@ -1102,7 +1104,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     const c = q('SELECT * FROM circles WHERE id = ?').get(Number(params.id));
     if (!c || !c.album_title || !inCircle(c.id, u.id)) throw new HttpError(404, 'Not found.');
     const { settings } = settingsOf(u);
-    const ld = R.lastDelivery(now(), u.tz, settings.deliveries).getTime();
+    const ld = RD.lastDelivery(now(), u.tz, settings.deliveries).getTime();
     const items = q('SELECT * FROM posts WHERE album_circle_id = ? ORDER BY created_at DESC').all(c.id)
       .filter((p) => p.user_id === u.id || p.created_at < ld)
       .map((p) => ({ id: p.id, cover: `/photos/${q('SELECT id FROM photos WHERE post_id = ? ORDER BY idx LIMIT 1').get(p.id)?.id}`, by: userById(p.user_id).display_name,
@@ -1160,7 +1162,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     const unseen = viewsToday(u) < s.dailyLimit ? unseenDelivered(u, s, 200) : [];
     return {
       unseen: unseen.length, friendsPosted: new Set(unseen.map((p) => p.user_id)).size, caughtUp: unseen.length === 0,
-      nextDelivery: R.nextDelivery(n, u.tz, s.deliveries)?.toISOString(), bedtime: R.isBedtime(n, u.tz, s.bedtime),
+      nextDelivery: RD.nextDelivery(n, u.tz, s.deliveries)?.toISOString(), bedtime: R.isBedtime(n, u.tz, s.bedtime),
       idea: suggestions(u, 0)[0]?.text ?? null,
       doneToday: q('SELECT COUNT(*) AS n FROM instead_done WHERE user_id = ? AND local_day = ?').get(u.id, today(u)).n,
       plansToday: plansFor(u).filter((p) => !p.mine && R.today(new Date(p.startsAt), u.tz) === today(u)).length,
@@ -1230,7 +1232,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     }
     q('INSERT OR IGNORE INTO user_sources VALUES (?, ?, ?)').run(u.id, src.id, ms());
     const { settings } = settingsOf(u);
-    return { id: src.id, title: src.title, firstDelivery: R.nextDelivery(now(), u.tz, settings.deliveries)?.toISOString() };
+    return { id: src.id, title: src.title, firstDelivery: RD.nextDelivery(now(), u.tz, settings.deliveries)?.toISOString() };
   });
 
   route('DELETE', '/api/sources/:id', ({ u, params }) => {
