@@ -258,6 +258,21 @@ test('your apps: ideas open the app you use, events map in your maps app', async
   assert.equal(ev.mapUrl, 'https://maps.apple.com/?q=Brooklyn%20Boulders');
   assert.ok(t.reminders.includes('Return library book'));
   await me.put('/api/apps', { role: 'maps', app: null });
+
+  // Easy linking: one-tap setups, and ideas that offer apps when none is chosen.
+  const apps = (await me.get('/api/apps')).body;
+  assert.deepEqual(apps.presets.map((p) => p.id), ['google', 'popular'], 'iPhone setup only on Apple devices');
+  const pre = await me.post('/api/apps/preset', { preset: 'popular' });
+  assert.equal(pre.body.chosen.books, 'libby'); assert.equal(pre.body.chosen.calm, 'headspace');
+  assert.equal((await me.post('/api/apps/preset', { preset: 'nope' })).status, 400);
+  for (const r of Apps.ROLES) await me.put('/api/apps', { role: r.id, app: null });
+  for (let shuffle = 0; shuffle <= 3; shuffle++) {
+    for (const i of (await me.get(`/api/instead?shuffle=${shuffle}`)).body.ideas) {
+      if (Apps.ideaRole(i.id)) { assert.ok(i.pick && i.pick.apps.length >= 2, `${i.id} offers apps`); assert.equal(i.link, null); }
+      else assert.equal(i.pick, null);
+    }
+  }
+  assert.ok(Apps.quickLinks({ apple: false }).every((a) => !Apps.APP[a.id].apple && !a.id.startsWith('apple')));
 });
 
 test('up to three calendars, and to-dos due today become reminders', async () => {

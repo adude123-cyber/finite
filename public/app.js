@@ -20,6 +20,7 @@ function h(tag, attrs, ...kids) {
 }
 
 const ICONS = {
+  home: '<path d="M4 10.5 12 4l8 6.5V19a1.5 1.5 0 0 1-1.5 1.5H15v-6H9v6H5.5A1.5 1.5 0 0 1 4 19z" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linejoin="round"/>',
   feed: '<path d="M4 6h16M4 12h16M4 18h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none"/>',
   outside: '<circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.8" fill="none"/><path d="M3.5 12h17M12 3.5c2.6 2.4 3.6 5.3 3.6 8.5s-1 6.1-3.6 8.5c-2.6-2.4-3.6-5.3-3.6-8.5s1-6.1 3.6-8.5z" stroke="currentColor" stroke-width="1.5" fill="none"/>',
   post: '<rect x="3.5" y="3.5" width="17" height="17" rx="5" stroke="currentColor" stroke-width="1.8" fill="none"/><path d="M12 8v8M8 12h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
@@ -104,7 +105,7 @@ function tabbar() {
   const r = route();
   const tab = (href, label, ic, cls) => h('a', { href: '#' + href, class: cls, 'aria-current': (href === '/' ? r === '/' : r.startsWith(href)) ? 'page' : null }, icon(ic), label);
   return h('div', { class: 'tabbar' }, h('nav', { 'aria-label': 'Main' },
-    tab('/', 'Friends', 'feed'), tab('/instead', 'Instead', 'instead'), tab('/post', 'Post', 'post', 'post-btn'), tab('/outside', 'Outside', 'outside'), tab('/you', 'You', 'you')));
+    tab('/', 'Home', 'home'), tab('/feed', 'Friends', 'feed'), tab('/post', 'Post', 'post', 'post-btn'), tab('/instead', 'Instead', 'instead'), tab('/you', 'You', 'you')));
 }
 
 function topbar(title, { back, right } = {}) {
@@ -138,7 +139,8 @@ async function render() {
   let view;
   try {
     switch (a) {
-      case '': view = await FeedPage(); break;
+      case '': view = await HomePage(); break;
+      case 'feed': view = await FeedPage(); break;
       case 'welcome': view = await WelcomePage(); break;
       case 'instead': view = await InsteadPage(new URLSearchParams(r.split('?')[1] || '')); break;
       case 'login': view = LoginPage(); break;
@@ -165,7 +167,7 @@ async function render() {
       default: view = h('div', { class: 'page' }, h('h1', {}, 'Not here'), h('a', { href: '#/' }, 'Back to Finite'));
     }
   } catch (e) {
-    view = h('div', { class: 'page' }, h('h1', {}, 'Hmm.'), h('p', { class: 'muted' }, e.message), h('a', { class: 'btn', href: '#/' }, 'Back to the feed'));
+    view = h('div', { class: 'page' }, h('h1', {}, 'Hmm.'), h('p', { class: 'muted' }, e.message), h('a', { class: 'btn', href: '#/' }, 'Back home'));
   }
   app.replaceChildren(view, state.me && !isPublicRoute() && !view.dataset?.bare ? tabbar() : '');
   app.querySelector('h1')?.setAttribute('tabindex', '-1');
@@ -325,14 +327,82 @@ function postCard(post, { label, detail } = {}) {
 
 // ---------- the feed ----------
 
+/** Home: one calm screen that says what's waiting and where to go. Then you put the phone down. */
+async function HomePage() {
+  const [f, t, me, ins, o] = await Promise.all([api('GET', '/api/feed'), api('GET', '/api/today').catch(() => null), api('GET', '/api/me'),
+    api('GET', '/api/instead').catch(() => null), api('GET', '/api/outside').catch(() => null)]);
+  state.me = me;
+  // Nothing new since you last looked: Finite doesn't open at all, it just lets you go.
+  // (Test mode, FINITE_NO_DELIVERIES=1, skips this so the app stays open.)
+  if (!f.items.length && f.state !== 'limit' && f.state !== 'bedtime' && !f.testMode) return QuoteGate(f);
+
+  const page = h('div', {}, topbar(null, { right: f.testMode ? h('span', { class: 'pill', title: 'No deliveries: posts show right away' }, 'Test mode') : null }));
+  const body = h('div', { class: 'page home' });
+  page.append(body);
+  const hr = new Date().getHours();
+  put(body, h('h1', { class: 'home-hi' }, `${hr < 5 ? 'Late night' : hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening'}, ${me.user.displayName}.`),
+    h('p', { class: 'muted home-date' }, new Date().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })));
+
+  // Friends
+  const posts = f.items.filter((i) => i.post && i.kind !== 'memory');
+  const people = [...new Map(posts.map((i) => [i.post.author.username, i.post.author])).values()];
+  const extras = [f.items.some((i) => i.kind === 'birthday') ? 'a birthday' : null, f.items.some((i) => i.kind === 'memory') ? 'a memory' : null].filter(Boolean);
+  let friends;
+  if (f.state === 'bedtime') friends = h('div', {}, h('b', {}, 'Finite is resting.'), h('div', { class: 'hint' }, `Back at ${timeFmt(f.until)}. Sleep well.`));
+  else if (f.state === 'limit') friends = h('div', {}, h('b', {}, 'That’s today.'), h('div', { class: 'hint' }, 'You’ve seen your posts for today. See you tomorrow.'));
+  else if (f.items.length) {
+    friends = h('a', { class: 'home-friends', href: '#/feed' },
+      h('div', { class: 'stack-av' }, people.slice(0, 4).map((p) => avatar(p, 34))),
+      h('div', { style: { flex: 1 } }, h('b', {}, posts.length ? `${posts.length} new post${posts.length === 1 ? '' : 's'} from friends` : 'Something from today'),
+        h('div', { class: 'hint' }, [people.slice(0, 3).map((p) => p.displayName.split(' ')[0]).join(', '), ...extras].filter(Boolean).join(' · '))),
+      h('span', { class: 'home-go', 'aria-hidden': 'true' }, '→'));
+  } else friends = h('div', {}, h('b', {}, 'You’re all caught up.'), h('div', { class: 'hint' }, f.nextDelivery ? `Next delivery at ${timeFmt(f.nextDelivery)}.` : 'New posts show up here.'));
+  put(body, h('section', { class: 'card home-card' }, h('div', { class: 'tiny' }, 'Friends'), friends));
+
+  // Your post today
+  put(body, h('section', { class: 'card home-card row', style: { flexWrap: 'nowrap' } },
+    h('div', { style: { flex: 1 } }, h('div', { class: 'tiny' }, 'Your post'),
+      me.postedToday ? h('div', {}, 'Shared today ✓', h('div', { class: 'hint' }, 'One a day. See you tomorrow.')) : h('div', {}, 'One photo from your day', h('div', { class: 'hint' }, 'Up to 10 photos and a caption.'))),
+    me.postedToday ? h('a', { class: 'btn', href: '#/you' }, 'See it') : h('a', { class: 'btn primary', href: '#/post' }, 'Post')));
+
+  // Today
+  const todayEl = TodayCard(t);
+  if (todayEl) put(body, todayEl);
+  else if (t?.show) put(body, h('a', { class: 'card today-setup', href: '#/today' }, h('b', {}, 'Add your day here'), h('span', { class: 'hint' }, ' Weather, your calendar, headlines and links to your apps.')));
+
+  // Instead: one idea, and plans
+  if (ins) {
+    const i = ins.ideas[0];
+    const plans = ins.plans.filter((p) => !p.mine);
+    put(body, h('section', { class: 'card home-card' }, h('div', { class: 'tiny' }, 'Instead of scrolling'),
+      i ? h('p', { class: 'serif home-idea' }, fillAt(i.text, i.at)) : null,
+      i?.link ? h('div', { class: 'idea-go' }, out(i.link.url, `${i.link.label} ↗`)) : null,
+      plans.length ? h('div', { class: 'hint' }, `${plans[0].author.displayName.split(' ')[0]}: ${plans[0].text} · ${planTime(plans[0].startsAt)}${plans.length > 1 ? ` · and ${plans.length - 1} more plan${plans.length > 2 ? 's' : ''}` : ''}`) : null,
+      h('div', { class: 'row', style: { marginTop: '10px' } },
+        i ? h('button', { class: 'btn', onclick: async (e) => { try { await api('POST', '/api/instead/done', { ideaId: i.id }); e.target.textContent = 'Nice ✓'; e.target.disabled = true; } catch (x) { toast(x.message); } } }, 'I did this') : null,
+        h('a', { class: 'btn ghost', href: '#/instead' }, 'More ideas & plans'))));
+  }
+
+  // Outside
+  if (o) {
+    const left = o.limitSec ? Math.max(0, Math.round((o.limitSec - o.usedSec) / 60)) : 0;
+    const line = o.state === 'friends-first' ? 'Opens once you’re caught up on friends.' : o.state === 'timeup' ? 'Done for today.' : o.state === 'off' ? 'Turned off.' :
+      o.state === 'bedtime' ? 'Resting.' : `${left} min left today${o.sourceCount ? '' : ' · add a few sources'}`;
+    put(body, h('a', { class: 'card home-card home-row', href: '#/outside' }, icon('outside'),
+      h('div', { style: { flex: 1 } }, h('b', {}, 'Outside'), h('div', { class: 'hint' }, line)), h('span', { class: 'muted' }, '→')));
+  }
+  put(body, h('p', { class: 'hint', style: { textAlign: 'center', margin: '24px 0 8px' } }, 'That’s everything. Go do something good.'));
+  return page;
+}
+
 async function FeedPage() {
-  const [f, t] = await Promise.all([api('GET', '/api/feed'), api('GET', '/api/today').catch(() => null)]);
+  const f = await api('GET', '/api/feed');
   const postsTotal = f.items.filter((i) => i.post && i.kind !== 'memory').length;
   let seen = 0;
   const progress = h('div', { class: 'progress', 'aria-live': 'polite' });
   const setProgress = () => { const left = postsTotal - seen; progress.textContent = postsTotal ? (left > 0 ? `${left} left` : 'All seen') : ''; };
   setProgress();
-  const page = h('div', {}, topbar(null, { right: progress }));
+  const page = h('div', {}, topbar('Friends', { back: '/', right: progress }));
   const list = h('div', { class: 'feed' });
   page.append(list);
 
@@ -341,8 +411,6 @@ async function FeedPage() {
     return page;
   }
 
-  // Nothing new since you last looked: Finite doesn't open at all, it just lets you go.
-  if (!f.items.length && f.state !== 'limit') return QuoteGate(f);
 
   const timers = new Map();
   const io = new IntersectionObserver((entries) => {
@@ -364,8 +432,6 @@ async function FeedPage() {
   const kind = (el) => el.dataset.kind;
   onLeave(() => io.disconnect());
 
-  const todayEl = TodayCard(t);
-  if (todayEl) list.append(h('div', { class: 'feed-today' }, todayEl));
 
   for (const it of f.items) {
     let el;
@@ -443,6 +509,17 @@ function TodayCard(t, { compact = false } = {}) {
   }
   if (t.links?.length) {
     rows.push(h('nav', { class: 'today-links', 'aria-label': 'Your links' }, t.links.map((l) => out(l.url, l.label))));
+  } else if (t.quickLinks?.length && !compact) {
+    rows.push(h('div', { class: 'today-quick' }, h('div', { class: 'hint' }, 'Add the apps you’d rather open, one tap each:'),
+      h('div', { class: 'chips' }, t.quickLinks.map((a) => h('button', { class: 'chip', onclick: async (e) => {
+        const nav = e.target.closest('.today-quick');
+        try {
+          const cur = (await api('GET', '/api/today/settings')).links;
+          await api('PUT', '/api/today/links', { items: [...cur, { label: a.name, url: a.url }] });
+          e.target.replaceWith(h('span', { class: 'chip added' }, `✓ ${a.name}`));
+        } catch (x) { toast(x.message); }
+        if (nav && !nav.querySelector('button.chip')) render();
+      } }, `+ ${a.name}`)), h('a', { class: 'chip', href: '#/today' }, 'More…'))));
   }
   return h('section', { class: 'card today', 'aria-label': 'Today' },
     h('div', { class: 'today-head' }, h('b', {}, 'Today'), h('span', { class: 'hint' }, t.place || ''),
@@ -591,6 +668,10 @@ async function AppsPage() {
       el.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.app === (d.chosen[role] || ''))));
     } catch (e) { toast(e.message); }
   };
+  put(body, h('section', { class: 'card stack presets' }, h('b', {}, 'Quick setup'), h('div', { class: 'hint' }, 'One tap fills in everything below. You can change any of it after.'),
+    h('div', { class: 'row' }, d.presets.map((p) => h('button', { class: 'btn', title: p.apps.join(', '), onclick: async () => {
+      try { await api('POST', '/api/apps/preset', { preset: p.id }); toast(`Linked ${p.apps.slice(0, 3).join(', ')} and more.`); render(); } catch (e) { toast(e.message); }
+    } }, p.name)))));
   for (const r of d.roles) {
     const row = h('div', { class: 'chips', role: 'group', 'aria-label': r.name });
     const opts = [...r.apps.filter((a) => !a.apple || APPLE || d.chosen[r.id] === a.id), { id: '', name: 'None' }];
@@ -1045,7 +1126,11 @@ async function InsteadPage(params) {
       const card = h('article', { class: 'idea' },
         h('div', { class: 'meta' }, h('span', { class: 'pill' }, i.kindName), h('span', { class: 'hint' }, dur(i.minutes))),
         h('p', {}, fillAt(i.text, i.at)), i.why ? h('div', { class: 'hint', style: { marginTop: '-8px', marginBottom: '12px' } }, i.why) : null,
-        i.link ? h('div', { class: 'idea-go' }, out(i.link.url, `${i.link.label} ↗`)) : null);
+        i.link ? h('div', { class: 'idea-go' }, out(i.link.url, `${i.link.label} ↗`)) : null,
+        i.pick ? h('div', { class: 'idea-pick' }, h('span', { class: 'hint' }, `Link your ${i.pick.roleName.toLowerCase()} app:`),
+          h('div', { class: 'chips' }, i.pick.apps.map((a) => h('button', { class: 'chip', onclick: async () => {
+            try { await api('PUT', '/api/apps', { role: i.pick.role, app: a.id }); toast(`Linked ${a.name}.`); render(); } catch (e) { toast(e.message); }
+          } }, a.name)), h('a', { class: 'chip', href: '#/apps' }, 'Other…'))) : null);
       card.append(h('button', { class: 'btn primary', onclick: () => did({ ideaId: i.id }, card) }, 'I did this'));
       return card;
     })),
@@ -1241,7 +1326,7 @@ async function OutsidePage() {
   const body = h('div', { class: 'page' });
   page.append(body);
   const closed = (title, sub, extra) => { put(body, h('section', { class: 'endcard', style: { minHeight: '60dvh' } }, h('div', {}, h('div', { class: 'ring' }), h('h1', {}, title), h('p', { class: 'muted' }, sub), extra))); return page; };
-  if (o.state === 'friends-first') return closed('Friends first.', `${o.friendsLeft} post${o.friendsLeft === 1 ? ' is' : 's are'} waiting from your friends. Outside opens once you’re caught up.`, h('a', { class: 'btn primary', href: '#/' }, 'See them'));
+  if (o.state === 'friends-first') return closed('Friends first.', `${o.friendsLeft} post${o.friendsLeft === 1 ? ' is' : 's are'} waiting from your friends. Outside opens once you’re caught up.`, h('a', { class: 'btn primary', href: '#/feed' }, 'See them'));
   if (o.state === 'timeup') return closed('That’s Outside for today.', `You used your ${Math.round(o.limitSec / 60)} minutes. The world will keep.`);
   if (o.state === 'bedtime') return closed('Resting.', 'Outside opens again in the morning.');
   if (o.state === 'off') return closed('Outside is off.', 'Turn it on in Settings → Rhythm if you want it.', h('a', { class: 'btn', href: '#/settings' }, 'Settings'));

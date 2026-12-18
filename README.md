@@ -118,4 +118,4 @@ Pick up to 10 photos, crop (4:5, 1:1 or original; drag to position, pinch or sli
 
 ## Test mode: no deliveries
 
-Set `FINITE_NO_DELIVERIES=1` and friends' posts (and Outside items) show up the moment they're posted instead of on the hour, which makes trying things with friends quick. In the Codespace: `scripts/codespace-up.sh test` turns it on and `scripts/codespace-up.sh normal` turns it off.
+Set `FINITE_NO_DELIVERIES=1` and friends' posts (and Outside items) show up the moment they're posted instead of on the hour, and Home stays open when you're caught up instead of showing the quote page. Home shows a small “Test mode” label. In the Codespace: `scripts/codespace-up.sh test` turns it on and `scripts/codespace-up.sh normal` turns it off.

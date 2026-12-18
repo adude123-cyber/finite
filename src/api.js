@@ -155,7 +155,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     const n = now();
     const nd = RD.nextDelivery(n, u.tz, s.deliveries);
     const base = {
-      limit: s.dailyLimit, used: viewsToday(u), nextDelivery: nd?.toISOString(),
+      limit: s.dailyLimit, used: viewsToday(u), nextDelivery: nd?.toISOString(), testMode: instantDelivery || undefined,
       lastDelivery: RD.lastDelivery(n, u.tz, s.deliveries).toISOString(),
       timeToday: presence(u, 'app'), macReaches: q('SELECT reaches FROM mac_days WHERE user_id = ? AND date = ?').get(u.id, today(u))?.reaches ?? null,
     };
@@ -436,7 +436,12 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     const day = today(u);
     const prefs = appPrefs(u), apple = isApple(req);
     const doneToday = q('SELECT idea_id FROM instead_done WHERE user_id = ? AND local_day = ? AND idea_id IS NOT NULL').all(u.id, day).map((r) => r.idea_id);
-    return I.pick({ userId: u.id, day, hour: R.local(now(), u.tz).hh, shuffle, doneToday, ctx }).map((i) => ({ ...i, kindName: I.KINDS[i.kind], link: Apps.ideaLink(i.id, prefs, { apple }) }));
+    return I.pick({ userId: u.id, day, hour: R.local(now(), u.tz).hh, shuffle, doneToday, ctx }).map((i) => {
+      const link = Apps.ideaLink(i.id, prefs, { apple });
+      const role = !link && Apps.ideaRole(i.id);
+      const pick = role && !prefs[role] ? { role, roleName: Apps.ROLES.find((r) => r.id === role).name, apps: Apps.topForRole(role, { apple }) } : null;
+      return { ...i, kindName: I.KINDS[i.kind], link, pick };
+    });
   }
 
   // ---------- Today: weather, sun, calendar, headlines ----------
@@ -508,7 +513,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
   const linksOf = (u) => q('SELECT label, url FROM today_links WHERE user_id = ? ORDER BY idx').all(u.id);
 
   /** Everything the card shows, plus the context that shapes Instead ideas. */
-  async function todayCard(u) {
+  async function todayCard(u, req = null) {
     const p = todayPrefs(u);
     const n = now().getTime();
     const day = today(u);
@@ -535,6 +540,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       calendar: { connected: cal.connected, error: cal.error },
       headlines: p.headlines ? headlinesFor(u) : [],
       links: linksOf(u),
+      quickLinks: linksOf(u).length ? [] : Apps.quickLinks({ apple: isApple(req) }),
       weatherUrl: p.lat != null ? T.weatherLink(p.place_name, p.lat, p.lon) : null,
       calendarUrl: T.calendarHome(cal.firstLink, cal.pushed, prefs.calendar),
       setUp: !!(p.place_name || cal.connected || linksOf(u).length),
@@ -542,7 +548,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     };
   }
 
-  route('GET', '/api/today', async ({ u }) => todayCard(u));
+  route('GET', '/api/today', async ({ req, u }) => todayCard(u, req));
 
   route('GET', '/api/today/settings', ({ u }) => {
     const p = todayPrefs(u);
@@ -619,10 +625,20 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
   });
 
   // Your apps: which one you use for maps, music, books… Ideas and links open them.
-  route('GET', '/api/apps', ({ u }) => ({
+  route('GET', '/api/apps', ({ req, u }) => ({
+    presets: Apps.PRESETS.filter((p) => !p.apple || isApple(req)).map(({ id, name, picks }) => ({ id, name, apps: [...new Set(Object.values(picks))].map((a) => Apps.APP[a].name) })),
     roles: Apps.ROLES.map((r) => ({ ...r, apps: Apps.forRole(r.id).map(({ id, name, apple }) => ({ id, name, ...(apple ? { apple } : {}) })) })),
     chosen: appPrefs(u),
   }));
+  route('POST', '/api/apps/preset', async ({ req, u }) => {
+    const b = await json(req);
+    const p = Apps.PRESETS.find((x) => x.id === b.preset);
+    if (!p) throw bad('Unknown setup.');
+    const set = q('INSERT INTO app_prefs (user_id, role, app_id) VALUES (?, ?, ?) ON CONFLICT (user_id, role) DO UPDATE SET app_id = excluded.app_id');
+    tx(db, () => { for (const [role, app] of Object.entries(p.picks)) set.run(u.id, role, app); });
+    return { chosen: appPrefs(u) };
+  });
+
   route('PUT', '/api/apps', async ({ req, u }) => {
     const b = await json(req);
     const role = String(b.role || '');
@@ -668,7 +684,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
 
   route('GET', '/api/instead', async ({ req, u, url }) => {
     const shuffle = Math.max(0, Math.min(MAX_SHUFFLES, Number(url.searchParams.get('shuffle')) || 0));
-    const card = await todayCard(u).catch(() => null);
+    const card = await todayCard(u, req).catch(() => null);
     return {
       today: card,
       ideas: suggestions(u, shuffle, card?.ctx, req), note: I.contextNote(card?.ctx), shuffle, shufflesLeft: MAX_SHUFFLES - shuffle,

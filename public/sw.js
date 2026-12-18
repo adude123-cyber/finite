@@ -1,5 +1,5 @@
 // Caches only the app shell so Finite opens instantly. Never caches API data or photos.
-const CACHE = 'finite-shell-v3'; // bump when the app shell changes
+const CACHE = 'finite-shell-v4'; // bump when the app shell changes
 const SHELL = ['/', '/index.html', '/app.js', '/editor.js', '/import.js', '/style.css', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
@@ -13,11 +13,15 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/photos/') || url.pathname.startsWith('/og/') || url.pathname.startsWith('/i/') || url.pathname === '/share'
     || url.pathname.startsWith('/site') || url.pathname.startsWith('/download/')) return; // the website and downloads aren't the app
-  // Stale-while-revalidate for the shell.
+  // Network first, so a new version shows up on the next open; the saved copy is only for offline.
   e.respondWith(caches.open(CACHE).then(async (c) => {
     const key = e.request.mode === 'navigate' ? '/' : e.request;
-    const hit = await c.match(key);
-    const net = fetch(e.request).then((r) => { if (r.ok) c.put(key, r.clone()); return r; }).catch(() => hit);
-    return hit || net;
+    try {
+      const r = await fetch(e.request, { cache: 'no-cache' });
+      if (r.ok) c.put(key, r.clone());
+      return r;
+    } catch {
+      return (await c.match(key)) || Response.error();
+    }
   }));
 });

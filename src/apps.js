@@ -185,3 +185,23 @@ export function catalog() {
     id, name, apps: APPS.filter((a) => a.group === id).map(({ id: aid, name: n, url, apple }) => ({ id: aid, name: n, url, ...(apple ? { apple } : {}) })),
   }));
 }
+
+/** Which role an idea's link comes from, if any (so the idea can ask you to pick an app right there). */
+export const ideaRole = (ideaId) => IDEA_LINKS[ideaId]?.role ?? null;
+
+/** A few apps to offer for a role, the most widely used first. */
+export function topForRole(role, { apple = true, n = 4 } = {}) {
+  return forRole(role).filter((a) => apple || !a.apple).slice(0, n).map(({ id, name }) => ({ id, name }));
+}
+
+/** One-tap setups: fill every role at once. */
+export const PRESETS = [
+  { id: 'apple', name: 'iPhone apps', apple: true, picks: { maps: 'apple-maps', music: 'apple-music', podcasts: 'apple-podcasts', books: 'apple-books', calls: 'messages', calendar: 'apple-calendar', articles: 'wikipedia', games: 'nyt-games' } },
+  { id: 'google', name: 'Google apps', picks: { maps: 'google-maps', music: 'youtube-music', podcasts: 'spotify', books: 'kindle', calls: 'messages', calendar: 'google-calendar', articles: 'wikipedia', games: 'lichess' } },
+  { id: 'popular', name: 'Popular picks', picks: { maps: 'google-maps', music: 'spotify', podcasts: 'spotify', books: 'libby', articles: 'wikipedia', language: 'duolingo', calls: 'whatsapp', fitness: 'strava', calm: 'headspace', recipes: 'nyt-cooking', games: 'nyt-games' } },
+];
+
+/** Popular apps the Today card offers to add as links, before you have any. */
+const QUICK = ['spotify', 'apple-music', 'google-maps', 'apple-maps', 'libby', 'kindle', 'duolingo', 'headspace', 'nyt-cooking', 'lichess', 'apple-podcasts', 'notion'];
+export const quickLinks = ({ apple = true, n = 8 } = {}) => QUICK.map((id) => APP[id]).filter((a) => !a.apple || apple)
+  .filter((a) => apple || a.id !== 'apple-maps' && a.id !== 'apple-music' && a.id !== 'apple-podcasts').slice(0, n).map(({ id, name, url }) => ({ id, name, url }));

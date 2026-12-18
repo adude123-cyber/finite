@@ -269,3 +269,25 @@ pre.code { background: var(--card); border: 1px solid var(--line); border-radius
 /* Standalone secondary buttons read as buttons, not stray text */
 .page > .btn.ghost, .row > .btn.ghost:first-child, .page > div > .btn.ghost:last-child { border-color: var(--line); }
 .btn.ghost.subtle { color: var(--muted); font-weight: 500; }
+.idea-pick { margin: -4px 0 14px; }
+.idea-pick .chips { margin-top: 6px; }
+a.chip { text-decoration: none; display: inline-flex; align-items: center; }
+.chip.added { border-style: solid; color: var(--muted); display: inline-flex; align-items: center; }
+.today-quick { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.presets .row { gap: 8px; }
+
+/* Home */
+.home-hi { margin: 8px 0 0; font-size: 1.7rem; }
+.home-date { margin: 2px 0 16px; }
+.home-card { margin-bottom: 12px; }
+.home-card .tiny { margin-bottom: 6px; }
+.home-friends { display: flex; align-items: center; gap: 12px; text-decoration: none; color: inherit; }
+.stack-av { display: flex; }
+.stack-av > * { margin-left: -10px; border: 2px solid var(--card); border-radius: 50%; }
+.stack-av > :first-child { margin-left: 0; }
+.home-idea { font-size: 1.15rem; margin: 4px 0 8px; }
+.home-row { display: flex; align-items: center; gap: 12px; text-decoration: none; color: inherit; }
+.home-row svg { width: 24px; height: 24px; color: var(--muted); }
+.home .today { margin-bottom: 12px; }
+.home-go { width: 40px; height: 40px; border-radius: 50%; background: var(--ink); color: var(--paper); display: grid; place-items: center; font-weight: 700; flex: none; }
+.home-friends .stack-av { flex: none; }

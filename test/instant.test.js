@@ -41,6 +41,7 @@ test('no-deliveries test mode: a friend’s post is in the feed straight away', 
     assert.equal(p.status, 200, JSON.stringify(p.body));
     assert.equal(p.body.deliversAt ?? null, null, 'no delivery time to wait for');
     const f = (await a('GET', '/api/feed')).body;
+    assert.equal(f.testMode, true, 'the app knows not to show the quote page when you’re caught up');
     assert.ok(f.items.some((x) => x.caption === 'Right now' || x.post?.caption === 'Right now'), JSON.stringify(f).slice(0, 300));
   } finally { server.close(); app.close(); fs.rmSync(dataDir, { recursive: true, force: true }); }
 });
