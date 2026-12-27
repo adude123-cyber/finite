@@ -74,9 +74,27 @@ for (const [u, name, bio] of people) {
   c[u] = client();
   await c[u]('POST', '/api/signup', { invite: inv.code, username: u, displayName: name, password: PASSWORD, tz });
   await c[u]('PATCH', '/api/me', { bio });
+  // A personal invite puts them in your circle only once you say "yes, that's them".
+  await you('POST', `/api/circle/requests/${(await c[u]('GET', '/api/me')).user.id}/confirm`);
 }
+// People you follow but don't know personally: no circle, likes only.
+for (const [u, name, bio, mode] of [['nora', 'Nora Quinn', 'Illustrator. Draws her breakfast.', 'open'], ['theo', 'Theo Marsh', 'Woodworking, slowly.', 'approve']]) {
+  c[u] = client();
+  await c[u]('POST', '/api/signup', { username: u, displayName: name, password: PASSWORD, tz, invite: (await you('POST', '/api/invites')).code });
+  await you('DELETE', `/api/circle/requests/${(await c[u]('GET', '/api/me')).user.id}`);
+  await c[u]('PATCH', '/api/me', { bio, followMode: mode });
+}
+await you('POST', '/api/follows', { username: 'nora' });
+await you('POST', '/api/follows', { username: 'theo' });
+const theoReq = (await c.theo('GET', '/api/follows')).requests[0];
+await c.theo('POST', `/api/follows/requests/${theoReq.id}/accept`);
+// And someone who'd like to follow you.
+c.ivy = client();
+await c.ivy('POST', '/api/signup', { username: 'ivy', displayName: 'Ivy Chen', password: PASSWORD, tz, invite: (await you('POST', '/api/invites')).code });
+await you('DELETE', `/api/circle/requests/${(await c.ivy('GET', '/api/me')).user.id}`);
+await c.ivy('POST', '/api/follows', { username: 'you' });
 // Avatars
-for (const u of ['you', 'maya', 'sam', 'jo', 'lee']) {
+for (const u of ['you', 'maya', 'sam', 'jo', 'lee', 'nora', 'theo']) {
   const cl = u === 'you' ? you : c[u];
   const up = await cl('POST', '/api/uploads', null, nextPhoto());
   await cl('PATCH', '/api/me', { avatarUploadId: up.id });
@@ -87,6 +105,15 @@ at(50); await post(c.jo, 'Ridge loop before the rain. 14 km, zero notifications.
 at(30); await post(c.lee, 'Finished a roll. This one was worth the wait.', 1, { location: 'Point Reyes' });
 at(28); await post(c.maya, 'New glaze test. The blue one cracked; I love it anyway.', 3);
 at(27); await post(c.sam, 'Soup number 41. Leek and potato.', 1);
+at(26); await post(c.nora, 'Tuesday’s breakfast, in ink.', 1);
+at(3); await post(c.theo, 'Walnut stool, finally square.', 2);
+at(2); const mayaCircle = (await post(c.maya, 'Just for my circle: the kiln is fixed!', 1, { audience: 'circle' })).id;
+{ // Maya and Sam know each other too: they met up and Sam scanned Maya's code.
+  const code = await c.maya('GET', '/api/circle/code');
+  const hold = await c.sam('POST', '/api/circle/hold', { token: code.token });
+  await c.sam('POST', '/api/circle/join', { hold: hold.hold });
+}
+at(0.5); await c.sam('POST', `/api/posts/${mayaCircle}/comments`, { text: 'Finally!! Bowls for everyone' });
 // Today, before the latest delivery (or still waiting, depending on the time you run this).
 at(0.2); await post(c.jo, 'Posted just now. Friends see this at the next delivery.', 1);
 
