@@ -1,9 +1,12 @@
 // Follow public Instagram accounts from Finite, without linking your own Instagram.
 //
-// Uses Meta's Business Discovery API through ONE Instagram professional account that belongs to
-// whoever runs this Finite (FINITE_IG_TOKEN + FINITE_IG_USER_ID). People using Finite never log in to
-// Instagram. Limits, stated in the app too: only public Creator and Business accounts can be found,
-// only by exact username, and photos only (videos and Reels are skipped).
+// Two sources, nobody using Finite ever logs in to Instagram:
+// - Default: Instagram's public profile embed (instagram.com/<user>/embed/), the page websites use to show a
+//   profile. No developer app needed. It lists an account's most recent posts (about six). Unofficial to parse,
+//   so it can change; Instagram may also refuse servers. Turn it off with FINITE_IG_EMBED=0.
+// - If FINITE_IG_TOKEN + FINITE_IG_USER_ID are set: Meta's Business Discovery API through one Instagram
+//   professional account owned by whoever runs this Finite (public Creator and Business accounts only).
+// Both: exact username only, photos only (videos and Reels are skipped).
 
 const USERNAME = /^[a-z0-9._]{1,30}$/;
 const FIELDS = 'username,name,biography,profile_picture_url,media.limit(12){id,caption,media_type,media_url,permalink,timestamp,children{media_type,media_url}}';
@@ -25,22 +28,34 @@ export class IgError extends Error {
  * @param {{ token?: string, userId?: string, graph?: string }} o.config
  * @param {() => number} o.ms   clock
  */
+/** Pull the profile data out of an embed page: a JSON string assigned to "contextJSON". */
+export function parseEmbed(html) {
+  const key = '"contextJSON":"';
+  const i = html.indexOf(key);
+  if (i < 0) return null;
+  let j = i + key.length, esc = false;
+  for (; j < html.length; j++) {
+    const c = html[j];
+    if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') break;
+  }
+  try { return JSON.parse(JSON.parse(html.slice(i + key.length - 1, j + 1)))?.context ?? null; } catch { return null; }
+}
+
 export function createInstagram({ db, config = {}, ms = Date.now, fetchImpl = fetch }) {
-  const enabled = !!(config.token && config.userId);
+  const graphOn = !!(config.token && config.userId);
+  const embedOn = !graphOn && config.embed !== false;
+  const enabled = graphOn || embedOn;
   const graph = (config.graph || 'https://graph.facebook.com/v23.0').replace(/\/$/, '');
+  const web = (config.web || 'https://www.instagram.com').replace(/\/$/, '');
+  const every = embedOn ? 2 * 3600_000 : SYNC_EVERY_MS; // gentle with the embed route
   const q = (sql) => db.prepare(sql);
 
-  /** Fetch one account and its recent photos from Business Discovery, and store them. */
-  async function refresh(username) {
-    if (!enabled) throw new IgError(503, 'Instagram search isn’t set up on this Finite yet.');
+  /** Business Discovery (official): normalised account + photos. */
+  async function fromGraph(username) {
     const url = `${graph}/${encodeURIComponent(config.userId)}?fields=${encodeURIComponent(`business_discovery.username(${username}){${FIELDS}}`)}&access_token=${encodeURIComponent(config.token)}`;
     let res, body;
-    try {
-      res = await fetchImpl(url, { signal: AbortSignal.timeout(10_000) });
-      body = await res.json();
-    } catch {
-      throw new IgError(502, 'Couldn’t reach Instagram. Try again in a bit.');
-    }
+    try { res = await fetchImpl(url, { signal: AbortSignal.timeout(10_000) }); body = await res.json(); }
+    catch { throw new IgError(502, 'Couldn’t reach Instagram. Try again in a bit.'); }
     const bd = body?.business_discovery;
     if (!res.ok || !bd) {
       const msg = String(body?.error?.message || '');
@@ -51,20 +66,57 @@ export function createInstagram({ db, config = {}, ms = Date.now, fetchImpl = fe
       if (body?.error?.code === 4 || body?.error?.code === 17 || res.status === 429) throw new IgError(429, 'Instagram is rate limiting this Finite. Try again later.');
       throw new IgError(502, 'Instagram didn’t answer properly. Try again later.');
     }
+    return {
+      id: bd.id, name: bd.name, bio: bd.biography, picture: bd.profile_picture_url,
+      media: (bd.media?.data ?? []).map((m) => ({
+        id: m.id, caption: m.caption, permalink: m.permalink, posted: Date.parse(m.timestamp),
+        photos: m.media_type === 'CAROUSEL_ALBUM' ? (m.children?.data ?? []).filter((c) => c.media_type === 'IMAGE' && c.media_url).map((c) => c.media_url)
+          : m.media_type === 'IMAGE' && m.media_url ? [m.media_url] : [],
+      })),
+    };
+  }
+
+  /** Instagram's public profile embed: no login, no developer app. */
+  async function fromEmbed(username) {
+    let res, html;
+    try {
+      res = await fetchImpl(`${web}/${encodeURIComponent(username)}/embed/`, { signal: AbortSignal.timeout(10_000), redirect: 'manual', headers: { accept: 'text/html' } });
+      html = res.status === 200 ? await res.text() : '';
+    } catch { throw new IgError(502, 'Couldn’t reach Instagram. Try again in a bit.'); }
+    if (res.status === 404) throw new IgError(404, `There’s no Instagram account called @${username}.`);
+    if (res.status !== 200) throw new IgError(429, 'Instagram isn’t answering this Finite right now. Try again later.');
+    const ctx = parseEmbed(html);
+    if (!ctx || !ctx.username) throw new IgError(404, `There’s no public Instagram account called @${username}.`);
+    const media = (ctx.graphql_media ?? []).map((g) => g.shortcode_media).filter(Boolean);
+    if (!media.length && ctx.posts_count !== 0) {
+      throw new IgError(404, `@${username} doesn’t share posts publicly, so Finite can’t show them. If they’re a friend, ask them to join Finite.`);
+    }
+    return {
+      id: ctx.owner_id, name: ctx.full_name || ctx.username, bio: '', picture: ctx.profile_pic_url,
+      media: media.map((m) => {
+        const kids = (m.edge_sidecar_to_children?.edges ?? []).map((e) => e.node);
+        return {
+          id: m.id, caption: m.edge_media_to_caption?.edges?.[0]?.node?.text ?? '', permalink: m.shortcode ? `https://www.instagram.com/p/${m.shortcode}/` : null,
+          posted: (m.taken_at_timestamp ?? 0) * 1000,
+          photos: kids.length ? kids.filter((k) => !k.is_video && k.display_url).map((k) => k.display_url) : !m.is_video && m.display_url ? [m.display_url] : [],
+        };
+      }),
+    };
+  }
+
+  /** Fetch one account and its recent photos, and store them. */
+  async function refresh(username) {
+    if (!enabled) throw new IgError(503, 'Instagram search isn’t set up on this Finite yet.');
+    const a = graphOn ? await fromGraph(username) : await fromEmbed(username);
     const t = ms();
     q(`INSERT INTO ig_accounts (username, ig_id, name, bio, picture_url, fetched_at) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(username) DO UPDATE SET ig_id = excluded.ig_id, name = excluded.name, bio = excluded.bio, picture_url = excluded.picture_url, fetched_at = excluded.fetched_at`)
-      .run(username, String(bd.id ?? ''), String(bd.name ?? '').slice(0, 100), String(bd.biography ?? '').slice(0, 300), bd.profile_picture_url ?? null, t);
+      .run(username, String(a.id ?? ''), String(a.name ?? '').slice(0, 100), String(a.bio ?? '').slice(0, 300), a.picture ?? null, t);
     const put = q(`INSERT INTO ig_media (id, username, caption, photos, permalink, posted_at, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET caption = excluded.caption, photos = excluded.photos, fetched_at = excluded.fetched_at`);
-    for (const m of bd.media?.data ?? []) {
-      const photos = m.media_type === 'CAROUSEL_ALBUM'
-        ? (m.children?.data ?? []).filter((c) => c.media_type === 'IMAGE' && c.media_url).map((c) => c.media_url)
-        : m.media_type === 'IMAGE' && m.media_url ? [m.media_url] : [];
-      if (!photos.length) continue; // videos and Reels: Finite is photos only
-      const posted = Date.parse(m.timestamp);
-      if (!Number.isFinite(posted)) continue;
-      put.run(String(m.id), username, String(m.caption ?? '').slice(0, 2200), JSON.stringify(photos.slice(0, 10)), m.permalink ?? null, posted, t);
+    for (const m of a.media.slice(0, 12)) {
+      if (!m.photos.length || !Number.isFinite(m.posted) || !m.posted) continue; // videos and Reels: Finite is photos only
+      put.run(String(m.id), username, String(m.caption ?? '').slice(0, 2200), JSON.stringify(m.photos.slice(0, 10)), m.permalink ?? null, m.posted, t);
     }
     return account(username);
   }
@@ -77,7 +129,7 @@ export function createInstagram({ db, config = {}, ms = Date.now, fetchImpl = fe
   /** Look someone up: cached for 30 minutes so a search doesn't hammer Instagram. */
   async function lookup(username) {
     const a = q('SELECT fetched_at FROM ig_accounts WHERE username = ?').get(username);
-    if (a && ms() - a.fetched_at < SYNC_EVERY_MS) return account(username);
+    if (a && ms() - a.fetched_at < every) return account(username);
     return refresh(username);
   }
 
@@ -94,7 +146,7 @@ export function createInstagram({ db, config = {}, ms = Date.now, fetchImpl = fe
   /** Keep every followed account fresh. Runs every 30 minutes from server.js. */
   async function syncAll() {
     if (!enabled) return { synced: 0 };
-    const due = q('SELECT DISTINCT f.username FROM ig_follows f LEFT JOIN ig_accounts a ON a.username = f.username WHERE a.fetched_at IS NULL OR a.fetched_at < ?').all(ms() - SYNC_EVERY_MS + 60_000);
+    const due = q('SELECT DISTINCT f.username FROM ig_follows f LEFT JOIN ig_accounts a ON a.username = f.username WHERE a.fetched_at IS NULL OR a.fetched_at < ?').all(ms() - every + 60_000);
     let n = 0;
     for (const { username } of due) {
       try { await refresh(username); n++; } catch (e) { if (e.status === 429) break; }
@@ -115,5 +167,5 @@ export function createInstagram({ db, config = {}, ms = Date.now, fetchImpl = fe
       return u.protocol === 'https:' && IMAGE_HOSTS.test(u.hostname) ? u.href : null; } catch { return null; }
   }
 
-  return { enabled, lookup, refresh, account, recent, mediaDTO, syncAll, imageSource };
+  return { enabled, mode: graphOn ? 'api' : embedOn ? 'embed' : null, lookup, refresh, account, recent, mediaDTO, syncAll, imageSource };
 }

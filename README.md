@@ -122,10 +122,9 @@ Set `FINITE_NO_DELIVERIES=1` and friends' posts (and Outside items) show up the 
 
 ### Following public Instagram accounts
 
-People can follow a public Instagram Creator or Business account (a shop, a band, a creator) from Finite's search without linking their own Instagram. Finite does the lookups with one Instagram professional account that belongs to whoever runs the server, through Meta's Business Discovery API:
+People can follow a public Instagram account (a shop, a band, a creator) from Finite's search by its exact username, without linking their own Instagram. Two ways Finite gets their latest photos:
 
-- `FINITE_IG_TOKEN`: an access token for that account (Instagram API with Facebook Login).
-- `FINITE_IG_USER_ID`: that account's Instagram user ID.
-- `FINITE_IG_GRAPH` (optional): the Graph API base, default `https://graph.facebook.com/v23.0`.
+- **Default, no setup:** Instagram's public profile embed page (`instagram.com/<username>/embed/`, the page websites use to show a profile). It lists an account's most recent posts (about six). Each account is fetched at most every 2 hours. It's unofficial to read, so Instagram can change or block it; `FINITE_IG_EMBED=0` turns it off.
+- **Official, if you set it up:** Meta's Business Discovery API through one Instagram professional account owned by whoever runs this Finite. Set `FINITE_IG_TOKEN` and `FINITE_IG_USER_ID` (and optionally `FINITE_IG_GRAPH`, default `https://graph.facebook.com/v23.0`). Only public Creator and Business accounts.
 
-Limits: only public Creator and Business accounts, found by exact username; photos only (videos and Reels are skipped); accounts are refreshed every 30 minutes. Pictures are fetched by the server and cached in `DATA_DIR/igcache`, so people's phones never contact Meta. Without these variables, search covers people on Finite only.
+Photos only (videos and Reels are skipped); private accounts can't be shown. Pictures are fetched by the server and cached in `DATA_DIR/igcache`, so people's phones never contact Instagram.

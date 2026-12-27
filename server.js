@@ -20,7 +20,9 @@ const app = createApp({
   instantDelivery: process.env.FINITE_NO_DELIVERIES === '1',
   // Follow public Instagram accounts without anyone linking theirs: one Instagram professional account
   // owned by whoever runs this Finite does the lookups (Meta's Business Discovery API).
-  instagram: { token: process.env.FINITE_IG_TOKEN, userId: process.env.FINITE_IG_USER_ID, graph: process.env.FINITE_IG_GRAPH },
+  instagram: { token: process.env.FINITE_IG_TOKEN, userId: process.env.FINITE_IG_USER_ID, graph: process.env.FINITE_IG_GRAPH,
+    // Without a token, Finite reads Instagram's public profile embed pages. FINITE_IG_EMBED=0 turns that off.
+    embed: process.env.FINITE_IG_EMBED !== '0' },
 });
 const server = http.createServer((req, res) => app.handle(req, res));
 server.listen(port, host, () => {

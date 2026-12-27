@@ -6,7 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../src/api.js';
-import { normalizeUsername } from '../src/instagram.js';
+import { normalizeUsername, parseEmbed, createInstagram } from '../src/instagram.js';
+import { open } from '../src/db.js';
 
 let clock = Date.parse('2026-12-15T15:05:00Z');
 const tz = 'America/New_York';
@@ -124,7 +125,7 @@ test('following: their latest post now, then new posts on the hour, newest first
 
 test('without a server account, Instagram search says so plainly', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'finite-ig2-'));
-  const a2 = createApp({ dataDir: dir, openSignup: true, log: () => {} });
+  const a2 = createApp({ dataDir: dir, openSignup: true, log: () => {}, instagram: { embed: false } });
   const s2 = http.createServer((q, r) => a2.handle(q, r));
   await new Promise((r) => s2.listen(0, '127.0.0.1', r));
   const b2 = `http://127.0.0.1:${s2.address().port}`;
@@ -134,4 +135,38 @@ test('without a server account, Instagram search says so plainly', async () => {
   assert.equal(l.status, 503);
   assert.match((await l.json()).error, /isn’t set up/);
   s2.close(); a2.close(); fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('no developer app: public profile embed pages give an account’s latest photos', async () => {
+  const ctx = { username: 'bakery', full_name: 'Corner Bakery', profile_pic_url: `${fakeBase}/img/a.jpg`, owner_id: '77', posts_count: 3, graphql_media: [
+    { shortcode_media: { __typename: 'GraphImage', id: 'e1', shortcode: 'AAA', is_video: false, display_url: `${fakeBase}/img/e1.jpg`, taken_at_timestamp: 1765800000, edge_media_to_caption: { edges: [{ node: { text: 'Fresh "rye"\nToday' } }] } } },
+    { shortcode_media: { __typename: 'GraphVideo', id: 'e2', shortcode: 'BBB', is_video: true, display_url: `${fakeBase}/img/e2.jpg`, taken_at_timestamp: 1765790000 } },
+    { shortcode_media: { __typename: 'GraphSidecar', id: 'e3', shortcode: 'CCC', is_video: false, display_url: `${fakeBase}/img/e3.jpg`, taken_at_timestamp: 1765700000,
+      edge_sidecar_to_children: { edges: [{ node: { is_video: false, display_url: `${fakeBase}/img/k1.jpg` } }, { node: { is_video: true, display_url: `${fakeBase}/img/k2.jpg` } }] } } },
+  ] };
+  // The page embeds the profile as a JSON string inside a script, exactly like Instagram's.
+  const page = `<html><script>x(["PolarisEmbedSimple","init",[],[{"isProfileEmbed":true,"contextJSON":${JSON.stringify(JSON.stringify({ context: ctx }))}}]])</script></html>`;
+  assert.equal(parseEmbed(page).full_name, 'Corner Bakery');
+  assert.equal(parseEmbed('<html>nothing</html>'), null);
+
+  const pages = { bakery: page, quiet: `<html>${'"contextJSON":' + JSON.stringify(JSON.stringify({ context: { username: 'quiet', posts_count: 40, graphql_media: [] } }))}</html>` };
+  const web = http.createServer((req, res) => {
+    const m = req.url.match(/^\/([^/]+)\/embed\/$/);
+    if (!m || !pages[m[1]]) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { 'content-type': 'text/html' }); res.end(pages[m[1]]);
+  });
+  await new Promise((r) => web.listen(0, '127.0.0.1', r));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'finite-ig3-'));
+  const db = open(dir);
+  const ig = createInstagram({ db, config: { web: `http://127.0.0.1:${web.address().port}` } });
+  assert.equal(ig.enabled, true, 'on by default, no token needed');
+  assert.equal(ig.mode, 'embed');
+  const a = await ig.lookup('bakery');
+  assert.equal(a.name, 'Corner Bakery');
+  const recent = ig.recent('bakery');
+  assert.deepEqual(recent.map((m) => m.caption), ['Fresh "rye"\nToday', ''], 'videos skipped, newest first');
+  assert.equal(recent[1].photos.length, 1, 'carousel keeps its photos only');
+  await assert.rejects(ig.lookup('nobody'), /no Instagram account/);
+  await assert.rejects(ig.lookup('quiet'), /doesn’t share posts publicly/);
+  db.close(); web.close(); fs.rmSync(dir, { recursive: true, force: true });
 });
