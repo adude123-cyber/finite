@@ -598,3 +598,16 @@ input.psearch:focus { border-color: var(--line); }
 .srow.sub.bed[hidden] { display: none; }
 .srow.sub.bed input[type=time] { width: 100%; min-width: 0; padding: 7px 8px; }
 .you-page .grid { margin: 6px 0 0; padding: 0; width: 100%; }
+
+/* Intro v2: app squares circling, then the circle breaks */
+.intro-stage { position: relative; width: 280px; height: 280px; display: grid; place-items: center; }
+.intro-ring { position: absolute; inset: 0; }
+.intro-ring .tile { position: absolute; left: 50%; top: 50%; width: 46px; height: 46px; margin: -23px 0 0 -23px;
+  transform: rotate(var(--a)) translateX(104px) rotate(calc(-1 * var(--a))); }
+.intro-ring .tile-face { display: grid; place-items: center; width: 100%; height: 100%; border-radius: 12px;
+  box-shadow: 0 6px 16px rgb(0 0 0 / .16), inset 0 0 0 1px rgb(255 255 255 / .12); }
+.intro-ring .tile-face svg { width: 26px; height: 26px; }
+.intro-stage .intro-mark { position: absolute; width: 132px; height: 132px; opacity: 0; transition: opacity .4s; }
+.intro-stage .intro-mark.on { opacity: 1; }
+.intro-stage .intro-mark .loop { fill: none; stroke: var(--ink); stroke-width: 8; stroke-linecap: round; transform-origin: 60px 60px; transform-box: view-box; }
+.intro .intro-words { margin-top: 8px; }

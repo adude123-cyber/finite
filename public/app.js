@@ -1374,15 +1374,43 @@ async function YouPage() {
   return page;
 }
 
-/** The intro: an endless loop, spinning like a refresh wheel, breaks open into Finite. */
+/** The intro: feed-app squares circle endlessly, then the circle breaks, they drift away, and Finite is what's left. */
 function IntroScreen(onDone) {
   const NS = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(NS, 'svg');
-  svg.setAttribute('viewBox', '0 0 120 120'); svg.setAttribute('class', 'intro-mark'); svg.setAttribute('aria-hidden', 'true');
+  // Generic app tiles (no real logos): what a feed feels like, not whose it is.
+  const GLYPHS = [
+    ['#e5566b', '#f39a5b', '<path d="M12 20s-7-4.4-7-9.6A3.9 3.9 0 0 1 12 8a3.9 3.9 0 0 1 7 2.4C19 15.6 12 20 12 20z" fill="#fff"/>'],
+    ['#3b3b3b', '#111', '<path d="M9 7.5v9l7.5-4.5z" fill="#fff"/>'],
+    ['#5a6b7d', '#8395a7', '<rect x="5" y="7" width="14" height="11" rx="3" fill="none" stroke="#fff" stroke-width="2"/><circle cx="12" cy="12.5" r="3" fill="none" stroke="#fff" stroke-width="2"/>'],
+    ['#2f8cf0', '#45b5f5', '<path d="M5.5 16.5l1-3.2A6.5 6.5 0 1 1 9 16.8z" fill="#fff"/>'],
+    ['#ff4f70', '#ff8a3d', '<path d="M10 16.5V7.5l7-1.5v9" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/><circle cx="8.3" cy="16.5" r="2" fill="#fff"/><circle cx="15.3" cy="15" r="2" fill="#fff"/>'],
+    ['#14b37d', '#38d39f', '<path d="M7 9h10M7 12.5h10M7 16h6" stroke="#fff" stroke-width="2" stroke-linecap="round"/>'],
+    ['#f5b52a', '#f58a2a', '<path d="M12 6.5a4.5 4.5 0 0 0-4.5 4.5v3l-1.5 2h12l-1.5-2v-3A4.5 4.5 0 0 0 12 6.5zM10.3 18a1.8 1.8 0 0 0 3.4 0" fill="#fff"/>'],
+    ['#e86a3a', '#f0a03c', '<path d="M8.5 9.5l7 5M8.5 14.5l7-5" stroke="#fff" stroke-width="2" stroke-linecap="round"/><circle cx="8" cy="12" r="2.2" fill="#fff"/><circle cx="16" cy="8.5" r="2.2" fill="#fff"/><circle cx="16" cy="15.5" r="2.2" fill="#fff"/>'],
+    ['#2b2f6b', '#4a52c9', '<path d="M8 8l8 8M16 8l-8 8" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>'],
+    ['#00a8a8', '#2bd1c0', '<path d="M17 12a5 5 0 1 1-1.6-3.7" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/><path d="M16.5 5.5v3.4h-3.4" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>'],
+  ];
+  const N = GLYPHS.length;
+  const RADIUS = 104; // px, matches .intro-ring in CSS
+  const stage = h('div', { class: 'intro-stage', 'aria-hidden': 'true' });
+  const ring = h('div', { class: 'intro-ring' });
+  const tiles = GLYPHS.map(([c1, c2, g], i) => {
+    const icon = document.createElementNS(NS, 'svg');
+    icon.setAttribute('viewBox', '0 0 24 24'); icon.innerHTML = g; // constant markup defined above, never user data
+    const face = h('span', { class: 'tile-face', style: { background: `linear-gradient(135deg, ${c1}, ${c2})` } }, icon);
+    const tile = h('span', { class: 'tile', style: { '--a': `${(360 / N) * i}deg` } }, face);
+    ring.append(tile);
+    return { tile, face };
+  });
+  // Finite's mark, hidden until the loop breaks.
+  const mark = document.createElementNS(NS, 'svg');
+  mark.setAttribute('viewBox', '0 0 120 120'); mark.setAttribute('class', 'intro-mark');
   const C = 2 * Math.PI * 40;
-  const mk = (cls) => { const c = document.createElementNS(NS, 'circle'); c.setAttribute('cx', 60); c.setAttribute('cy', 60); c.setAttribute('r', 40); c.setAttribute('class', cls); svg.append(c); return c; };
-  const track = mk('loop-track'), loop = mk('loop');
-  loop.style.strokeDasharray = `${C * 0.28} ${C * 0.72}`;
+  const arc = document.createElementNS(NS, 'circle');
+  arc.setAttribute('cx', 60); arc.setAttribute('cy', 60); arc.setAttribute('r', 40); arc.setAttribute('class', 'loop');
+  arc.style.strokeDasharray = `${C} 0`;
+  mark.append(arc);
+  stage.append(ring, mark);
   const words = h('p', { class: 'intro-words', 'aria-hidden': 'true' }, 'pull to refresh');
   const line = h('p', { class: 'intro-line' }, 'Endless feeds are built as loops.');
   const end = h('div', { class: 'intro-end' },
@@ -1390,35 +1418,52 @@ function IntroScreen(onDone) {
     h('p', { class: 'intro-tag' }, 'Social media, the way it was meant to be.'),
     h('ul', { class: 'intro-points' }, h('li', {}, 'People you actually know.'), h('li', {}, 'Newest first. Then it ends.'), h('li', {}, 'New posts once an hour.')),
     h('button', { class: 'btn primary', onclick: () => onDone() }, 'Begin'));
-  const page = h('main', { class: 'intro' }, h('button', { class: 'intro-skip', onclick: () => onDone() }, 'Skip'), svg, words, line, end);
+  const page = h('main', { class: 'intro' }, h('button', { class: 'intro-skip', onclick: () => onDone() }, 'Skip'), stage, words, line, end);
   page.dataset.bare = '1';
   const finalState = () => {
-    track.style.opacity = '0';
-    loop.style.strokeDasharray = `${C * 0.75} ${C * 0.25}`;
-    loop.style.transform = 'rotate(-35deg)';
+    ring.remove();
+    mark.classList.add('on');
+    arc.style.strokeDasharray = `${C * 0.75} ${C * 0.25}`;
+    arc.style.transform = 'rotate(-35deg)';
     words.textContent = ''; line.textContent = 'Finite breaks the loop.';
     page.classList.add('done');
   };
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches || !loop.animate) { finalState(); return page; }
-  const spin = loop.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }], { duration: 850, iterations: Infinity });
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches || !ring.animate) { finalState(); return page; }
+
+  const PERIOD = 2600;
+  const spin = ring.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }], { duration: PERIOD, iterations: Infinity });
+  // Keep every square upright while the ring turns.
+  const upright = tiles.map(({ face }) => face.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(-360deg)' }], { duration: PERIOD, iterations: Infinity }));
   const lines = ['pull to refresh', 'one more', 'just one more', 'keep scrolling', 'refresh', 'one more'];
   let k = 0;
-  const wt = setInterval(() => { words.textContent = lines[++k % lines.length]; }, 420);
-  const t1 = setTimeout(() => spin.updatePlaybackRate(0.35), 2500);
-  const t2 = setTimeout(() => {
+  const wt = setInterval(() => { words.textContent = lines[++k % lines.length]; }, 430);
+  const timers = [];
+  timers.push(setTimeout(() => { spin.updatePlaybackRate(0.3); upright.forEach((a) => a.updatePlaybackRate(0.3)); }, 2600));
+  timers.push(setTimeout(() => {
     clearInterval(wt);
-    const angle = ((spin.currentTime % 850) / 850) * 360 / 1; // where the loop is now
-    spin.cancel();
-    const target = -35 + 360 * Math.ceil((angle + 90) / 360);
-    loop.animate([{ transform: `rotate(${angle}deg)`, strokeDasharray: `${C * 0.28} ${C * 0.72}` }, { transform: `rotate(${target}deg)`, strokeDasharray: `${C * 0.75} ${C * 0.25}` }],
-      { duration: 1300, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'forwards' });
-    track.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 700, fill: 'forwards' });
+    // Freeze where everything is, then break the circle open at the top.
+    const angle = ((spin.currentTime % PERIOD) / PERIOD) * 360;
+    spin.cancel(); upright.forEach((a) => a.cancel());
+    ring.style.transform = `rotate(${angle}deg)`;
+    tiles.forEach(({ tile, face }, i) => {
+      face.style.transform = `rotate(${-angle}deg)`;
+      const a = ((360 / N) * i + angle) % 360; // where this square sits now (0 = right, 270 = top)
+      const fromTop = Math.min(Math.abs(a - 270), 360 - Math.abs(a - 270)); // squares near the break go first
+      const A = (360 / N) * i, R = RADIUS;
+      tile.animate([
+        { transform: `rotate(${A}deg) translateX(${R}px) rotate(${-A}deg)`, opacity: 1 },
+        { transform: `rotate(${A}deg) translateX(${R * 1.6}px) rotate(${-A}deg) scale(.5)`, opacity: 0 },
+      ], { duration: 900, delay: fromTop * 3.2, easing: 'cubic-bezier(.3,.6,.3,1)', fill: 'forwards' });
+    });
+    mark.classList.add('on');
+    arc.animate([{ strokeDasharray: `${C} 0`, transform: 'rotate(-80deg)', opacity: 0 }, { strokeDasharray: `${C * 0.75} ${C * 0.25}`, transform: 'rotate(-35deg)', opacity: 1 }],
+      { duration: 1400, delay: 350, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'forwards' });
     words.textContent = '';
     line.textContent = 'Finite breaks the loop.';
     line.classList.add('swap');
-  }, 3300);
-  const t3 = setTimeout(() => page.classList.add('done'), 4700);
-  onLeave(() => { clearInterval(wt); clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); });
+  }, 3500));
+  timers.push(setTimeout(() => page.classList.add('done'), 5100));
+  onLeave(() => { clearInterval(wt); timers.forEach(clearTimeout); });
   return page;
 }
 
