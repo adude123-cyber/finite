@@ -593,3 +593,5 @@ input.psearch:focus { border-color: var(--line); }
 .legal h1 { margin-bottom: 4px; }
 .legal-sec h2 { font-size: 1.1rem; margin: 22px 0 6px; }
 .legal-sec p { margin: 0 0 8px; line-height: 1.5; }
+/* Letter avatars (no photo yet): keep the initial centred wherever avatars are forced to block */
+span.avatar, .friend .ring > span.avatar, .you-av > span.avatar { display: grid !important; place-items: center; line-height: 1; text-align: center; }
