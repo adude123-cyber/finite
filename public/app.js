@@ -117,7 +117,7 @@ const onLeave = (fn) => cleanup.push(fn);
 
 function go(path) { if (location.hash !== '#' + path) location.hash = path; else render(); }
 const route = () => location.hash.slice(1) || '/';
-const isPublicRoute = () => /^\/(welcome|login|signup|join|recover|reset|c\/)/.test(route()) || location.pathname.startsWith('/i/');
+const isPublicRoute = () => /^\/(welcome|login|signup|join|recover|reset|privacy|terms|c\/)/.test(route()) || location.pathname.startsWith('/i/');
 
 function tabbar() {
   const r = route();
@@ -168,7 +168,7 @@ async function render() {
       case 'setup': view = await SetupPage(Number(b) || 1); break;
       case 'admin': view = await AdminPage(); break;
       case 'blocking': view = BlockingPage(); break;
-      case 'welcome': view = localStorage.getItem('finite-intro') ? await WelcomePage() : IntroScreen(() => { localStorage.setItem('finite-intro', '1'); render(); }); break;
+      case 'welcome': view = await WelcomePage(); break;
       case 'instead': view = await InsteadPage(new URLSearchParams(r.split('?')[1] || '')); break;
       case 'login': view = LoginPage(); break;
       case 'signup': view = SignupPage(); break;
@@ -181,7 +181,6 @@ async function render() {
       case 'you': view = await YouPage(); break;
       case 'edit-profile': view = await EditProfilePage(); break;
       case 'blocked': view = await BlockedPage(); break;
-      case 'intro': view = IntroScreen(() => go('/')); break;
       case 'u': view = await ProfilePage(decodeURIComponent(b), false); break;
       case 'p': view = await PostPage(b); break;
       case 'settings': view = await SettingsPage(); break;
@@ -193,6 +192,8 @@ async function render() {
       case 'apps': view = await AppsPage(); break;
       case 'share-setup': view = SharePage(); break;
       case 'about': view = AboutPage(); break;
+      case 'privacy': view = LegalPage('privacy'); break;
+      case 'terms': view = LegalPage('terms'); break;
       default: view = h('div', { class: 'page' }, h('h1', {}, 'Not here'), h('a', { href: '#/' }, 'Back to Finite'));
     }
   } catch (e) {
@@ -219,10 +220,11 @@ async function WelcomePage() {
     h('div', { class: 'brand', style: { marginBottom: '24px' } }, 'Finite'),
     h('h1', {}, 'Social media,', h('br'), 'the way it was meant to be.'),
     h('div', { class: 'points' },
-      h('div', {}, '· Your circle: people you actually know, added in person.'),
-      h('div', {}, '· Everyone you follow, newest first. No algorithm, no suggestions.'),
-      h('div', {}, '· New posts arrive once an hour. Read, close, live.'),
-      h('div', {}, '· No counts, no ads, and the feed ends.')),
+      h('ul', { class: 'promises' },
+        h('li', {}, h('b', {}, 'Your circle'), h('span', {}, 'People you actually know, added in person.')),
+        h('li', {}, h('b', {}, 'Newest first'), h('span', {}, 'Everyone you follow, in order. No algorithm, no suggestions.')),
+        h('li', {}, h('b', {}, 'Once an hour'), h('span', {}, 'New posts arrive on the hour. Read, close, live.')),
+        h('li', {}, h('b', {}, 'Then it ends'), h('span', {}, 'No counts, no ads, no endless feed.')))),
     st.openSignup || st.setupNeeded ? h('a', { class: 'btn primary block', href: '#/signup', style: { marginBottom: '10px' } }, 'Create an account') : null,
     h('a', { class: `btn block${st.openSignup || st.setupNeeded ? '' : ' primary'}`, href: '#/login' }, 'Log in'),
     st.openSignup ? h('p', { class: 'muted small center', style: { marginTop: '16px' } }, 'No email needed.') :
@@ -276,7 +278,8 @@ function SignupPage() {
     const r = await api('POST', '/api/signup', { ...d, tz, ...(hold ? { hold } : {}) });
     sessionStorage.removeItem('finite-hold');
     showRecovery(r.recoveryCode, () => { state.me = null; go('/setup/1'); });
-  }, h('p', { class: 'small center', style: { marginTop: '16px' } }, h('a', { href: '#/login' }, 'I already have an account')));
+  }, h('p', { class: 'hint center', style: { marginTop: '14px' } }, 'By creating an account you agree to the ', h('a', { href: '#/terms' }, 'Terms'), ' and ', h('a', { href: '#/privacy' }, 'Privacy policy'), '.'),
+    h('p', { class: 'small center', style: { marginTop: '10px' } }, h('a', { href: '#/login' }, 'I already have an account')));
 }
 
 async function JoinPage(code) {
@@ -1218,8 +1221,9 @@ async function SettingsPage() {
   // Bedtime, edited in place
   const bedStart = h('input', { type: 'time', value: minToTime(s.bedtime?.start ?? 1380), 'aria-label': 'Bedtime starts' });
   const bedEnd = h('input', { type: 'time', value: minToTime(s.bedtime?.end ?? 360), 'aria-label': 'Bedtime ends' });
-  const bedTimes = h('div', { class: 'srow sub bed', hidden: !s.bedtime }, bedStart, h('span', { class: 'muted' }, 'to'), bedEnd,
-    h('button', { class: 'btn small', onclick: () => saveSetting('bedtime', { start: timeToMin(bedStart.value), end: timeToMin(bedEnd.value) }) }, 'Save'));
+  const bedTimes = h('div', { class: 'srow sub bed', hidden: !s.bedtime }, bedStart, h('span', { class: 'muted' }, 'to'), bedEnd);
+  const saveBed = () => { if (bedStart.value && bedEnd.value) saveSetting('bedtime', { start: timeToMin(bedStart.value), end: timeToMin(bedEnd.value) }); };
+  bedStart.addEventListener('change', saveBed); bedEnd.addEventListener('change', saveBed);
   const bedPending = pend.bedtime ? `Changes to ${pend.bedtime.value ? `${minToTime(pend.bedtime.value.start)}–${minToTime(pend.bedtime.value.end)}` : 'off'} tomorrow` : null;
 
   put(body,
@@ -1236,7 +1240,7 @@ async function SettingsPage() {
 
     group('Your rhythm', [
       h('div', { class: 'srow static' }, h('span', { class: 'slabel' }, 'Deliveries'), h('span', { class: 'svalue' }, 'Every hour')),
-      stoggle('Bedtime', !!s.bedtime, (on) => { bedTimes.hidden = !on; if (!on) saveSetting('bedtime', null); }, bedPending || 'Finite closes overnight'),
+      stoggle('Bedtime', !!s.bedtime, (on) => { bedTimes.hidden = !on; if (on) saveBed(); else saveSetting('bedtime', null); }, bedPending || 'Finite closes overnight'),
       bedTimes,
       srow('#/today', 'Today card', 'Weather, calendar, links'),
       srow('#/apps', 'Your apps'),
@@ -1252,13 +1256,14 @@ async function SettingsPage() {
       srow('#/blocking', 'Block Instagram'),
       srow('#/instead', 'Instead', 'Ideas & plans'),
       srow('#/setup/1', 'Run setup again'),
-      srow('#/intro', 'Watch the intro'),
     ]),
 
     group('About', [
       srow('#/about', 'About Finite', 'What’s left out, and why'),
       srow('#/import', 'Bring your photos', 'From Instagram or Facebook'),
-    ]),
+      srow('#/privacy', 'Privacy policy'),
+      srow('#/terms', 'Terms'),
+    ], 'Finite 1.0'),
 
     me.user.isAdmin ? group('Admin', [srow('#/admin', 'Reports'), h('div', { class: 'srow static' }, (() => {
       const who = h('input', { type: 'text', placeholder: 'username for a reset link', autocapitalize: 'none', class: 'sinput' });
@@ -1374,98 +1379,6 @@ async function YouPage() {
   return page;
 }
 
-/** The intro: feed-app squares circle endlessly, then the circle breaks, they drift away, and Finite is what's left. */
-function IntroScreen(onDone) {
-  const NS = 'http://www.w3.org/2000/svg';
-  // Generic app tiles (no real logos): what a feed feels like, not whose it is.
-  const GLYPHS = [
-    ['#e5566b', '#f39a5b', '<path d="M12 20s-7-4.4-7-9.6A3.9 3.9 0 0 1 12 8a3.9 3.9 0 0 1 7 2.4C19 15.6 12 20 12 20z" fill="#fff"/>'],
-    ['#3b3b3b', '#111', '<path d="M9 7.5v9l7.5-4.5z" fill="#fff"/>'],
-    ['#5a6b7d', '#8395a7', '<rect x="5" y="7" width="14" height="11" rx="3" fill="none" stroke="#fff" stroke-width="2"/><circle cx="12" cy="12.5" r="3" fill="none" stroke="#fff" stroke-width="2"/>'],
-    ['#2f8cf0', '#45b5f5', '<path d="M5.5 16.5l1-3.2A6.5 6.5 0 1 1 9 16.8z" fill="#fff"/>'],
-    ['#ff4f70', '#ff8a3d', '<path d="M10 16.5V7.5l7-1.5v9" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/><circle cx="8.3" cy="16.5" r="2" fill="#fff"/><circle cx="15.3" cy="15" r="2" fill="#fff"/>'],
-    ['#14b37d', '#38d39f', '<path d="M7 9h10M7 12.5h10M7 16h6" stroke="#fff" stroke-width="2" stroke-linecap="round"/>'],
-    ['#f5b52a', '#f58a2a', '<path d="M12 6.5a4.5 4.5 0 0 0-4.5 4.5v3l-1.5 2h12l-1.5-2v-3A4.5 4.5 0 0 0 12 6.5zM10.3 18a1.8 1.8 0 0 0 3.4 0" fill="#fff"/>'],
-    ['#e86a3a', '#f0a03c', '<path d="M8.5 9.5l7 5M8.5 14.5l7-5" stroke="#fff" stroke-width="2" stroke-linecap="round"/><circle cx="8" cy="12" r="2.2" fill="#fff"/><circle cx="16" cy="8.5" r="2.2" fill="#fff"/><circle cx="16" cy="15.5" r="2.2" fill="#fff"/>'],
-    ['#2b2f6b', '#4a52c9', '<path d="M8 8l8 8M16 8l-8 8" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>'],
-    ['#00a8a8', '#2bd1c0', '<path d="M17 12a5 5 0 1 1-1.6-3.7" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/><path d="M16.5 5.5v3.4h-3.4" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>'],
-  ];
-  const N = GLYPHS.length;
-  const RADIUS = 104; // px, matches .intro-ring in CSS
-  const stage = h('div', { class: 'intro-stage', 'aria-hidden': 'true' });
-  const ring = h('div', { class: 'intro-ring' });
-  const tiles = GLYPHS.map(([c1, c2, g], i) => {
-    const icon = document.createElementNS(NS, 'svg');
-    icon.setAttribute('viewBox', '0 0 24 24'); icon.innerHTML = g; // constant markup defined above, never user data
-    const face = h('span', { class: 'tile-face', style: { background: `linear-gradient(135deg, ${c1}, ${c2})` } }, icon);
-    const tile = h('span', { class: 'tile', style: { '--a': `${(360 / N) * i}deg` } }, face);
-    ring.append(tile);
-    return { tile, face };
-  });
-  // Finite's mark, hidden until the loop breaks.
-  const mark = document.createElementNS(NS, 'svg');
-  mark.setAttribute('viewBox', '0 0 120 120'); mark.setAttribute('class', 'intro-mark');
-  const C = 2 * Math.PI * 40;
-  const arc = document.createElementNS(NS, 'circle');
-  arc.setAttribute('cx', 60); arc.setAttribute('cy', 60); arc.setAttribute('r', 40); arc.setAttribute('class', 'loop');
-  arc.style.strokeDasharray = `${C} 0`;
-  mark.append(arc);
-  stage.append(ring, mark);
-  const words = h('p', { class: 'intro-words', 'aria-hidden': 'true' }, 'pull to refresh');
-  const line = h('p', { class: 'intro-line' }, 'Endless feeds are built as loops.');
-  const end = h('div', { class: 'intro-end' },
-    h('div', { class: 'intro-word' }, 'Finite'),
-    h('p', { class: 'intro-tag' }, 'Social media, the way it was meant to be.'),
-    h('ul', { class: 'intro-points' }, h('li', {}, 'People you actually know.'), h('li', {}, 'Newest first. Then it ends.'), h('li', {}, 'New posts once an hour.')),
-    h('button', { class: 'btn primary', onclick: () => onDone() }, 'Begin'));
-  const page = h('main', { class: 'intro' }, h('button', { class: 'intro-skip', onclick: () => onDone() }, 'Skip'), stage, words, line, end);
-  page.dataset.bare = '1';
-  const finalState = () => {
-    ring.remove();
-    mark.classList.add('on');
-    arc.style.strokeDasharray = `${C * 0.75} ${C * 0.25}`;
-    arc.style.transform = 'rotate(-35deg)';
-    words.textContent = ''; line.textContent = 'Finite breaks the loop.';
-    page.classList.add('done');
-  };
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches || !ring.animate) { finalState(); return page; }
-
-  const PERIOD = 2600;
-  const spin = ring.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }], { duration: PERIOD, iterations: Infinity });
-  // Keep every square upright while the ring turns.
-  const upright = tiles.map(({ face }) => face.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(-360deg)' }], { duration: PERIOD, iterations: Infinity }));
-  const lines = ['pull to refresh', 'one more', 'just one more', 'keep scrolling', 'refresh', 'one more'];
-  let k = 0;
-  const wt = setInterval(() => { words.textContent = lines[++k % lines.length]; }, 430);
-  const timers = [];
-  timers.push(setTimeout(() => { spin.updatePlaybackRate(0.3); upright.forEach((a) => a.updatePlaybackRate(0.3)); }, 2600));
-  timers.push(setTimeout(() => {
-    clearInterval(wt);
-    // Freeze where everything is, then break the circle open at the top.
-    const angle = ((spin.currentTime % PERIOD) / PERIOD) * 360;
-    spin.cancel(); upright.forEach((a) => a.cancel());
-    ring.style.transform = `rotate(${angle}deg)`;
-    tiles.forEach(({ tile, face }, i) => {
-      face.style.transform = `rotate(${-angle}deg)`;
-      const a = ((360 / N) * i + angle) % 360; // where this square sits now (0 = right, 270 = top)
-      const fromTop = Math.min(Math.abs(a - 270), 360 - Math.abs(a - 270)); // squares near the break go first
-      const A = (360 / N) * i, R = RADIUS;
-      tile.animate([
-        { transform: `rotate(${A}deg) translateX(${R}px) rotate(${-A}deg)`, opacity: 1 },
-        { transform: `rotate(${A}deg) translateX(${R * 1.6}px) rotate(${-A}deg) scale(.5)`, opacity: 0 },
-      ], { duration: 900, delay: fromTop * 3.2, easing: 'cubic-bezier(.3,.6,.3,1)', fill: 'forwards' });
-    });
-    mark.classList.add('on');
-    arc.animate([{ strokeDasharray: `${C} 0`, transform: 'rotate(-80deg)', opacity: 0 }, { strokeDasharray: `${C * 0.75} ${C * 0.25}`, transform: 'rotate(-35deg)', opacity: 1 }],
-      { duration: 1400, delay: 350, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'forwards' });
-    words.textContent = '';
-    line.textContent = 'Finite breaks the loop.';
-    line.classList.add('swap');
-  }, 3500));
-  timers.push(setTimeout(() => page.classList.add('done'), 5100));
-  onLeave(() => { clearInterval(wt); timers.forEach(clearTimeout); });
-  return page;
-}
 
 async function deleteAccount() {
   const pw = prompt('This deletes your account, posts, photos, comments, circle and followers for good. Type your password to confirm.');
@@ -1480,7 +1393,7 @@ const personRow = (f, ...actions) => h('li', {}, avatar(f, 40),
 async function PeoplePage(tab) {
   const [friends, reqs, f, me, igf] = await Promise.all([api('GET', '/api/friends'), api('GET', '/api/circle/requests'), api('GET', '/api/follows'), api('GET', '/api/me'), api('GET', '/api/ig/follows').catch(() => ({ following: [] }))]);
   state.me = me;
-  const page = h('div', { class: 'people' }, topbar(me.user.username, { back: '/settings' }));
+  const page = h('div', { class: 'people' }, topbar('People', { back: '/you' }));
   const tabs = [['circle', 'Circle', reqs.toConfirm.length], ['followers', 'Followers', f.requests.length], ['following', 'Following', 0]];
   page.append(h('nav', { class: 'ptabs', role: 'tablist' }, tabs.map(([id, label, badge]) => h('a', { href: `#/${id}`, role: 'tab', 'aria-selected': String(id === tab), class: id === tab ? 'on' : '' },
     label, badge ? h('span', { class: 'seg-badge', 'aria-label': `${badge} waiting` }, badge) : null))));
@@ -1680,7 +1593,8 @@ function relButton(x) {
 /** First run: people, circle, Instagram, blocking, apps. Every step can be skipped. */
 async function SetupPage(step) {
   const steps = ['Find people', 'Your circle', 'Instagram', 'Block Instagram', 'Your apps', 'Done'];
-  const page = h('div', {}, topbar(`Setup · ${step} of ${steps.length}`));
+  const page = h('div', { class: 'setup-page' }, topbar(`Setup · ${step} of ${steps.length}`));
+  page.dataset.bare = '1';
   const body = h('div', { class: 'page setup' });
   page.append(body);
   const next = () => go(step < steps.length ? `/setup/${step + 1}` : '/');
@@ -1903,9 +1817,9 @@ async function InsteadPage(params) {
 
 async function CirclesPage() {
   const c = await api('GET', '/api/circles');
-  return h('div', {}, topbar('Circles', { back: '/settings' }), h('div', { class: 'page' },
-    h('p', { class: 'muted' }, 'Choose who sees each post: Family, Close friends, anyone. Circle names are private to you. Give a circle a shared album and everyone in it can add photos.'),
-    h('a', { class: 'btn primary', href: '#/circles/new', style: { margin: '10px 0 18px' } }, 'New circle'),
+  return h('div', {}, topbar('Groups', { back: '/settings' }), h('div', { class: 'page' },
+    h('p', { class: 'muted' }, 'Smaller groups inside your circle, like Family or Close friends, so a post can go to just them. Group names are private to you. Give a group a shared album and everyone in it can add photos.'),
+    h('a', { class: 'btn primary', href: '#/circles/new', style: { margin: '10px 0 18px' } }, 'New group'),
     c.mine.length ? h('ul', { class: 'list' }, c.mine.map((x) => h('li', {}, h('a', { class: 'item', href: `#/circles/${x.id}` },
       h('div', {}, h('div', {}, x.name), h('div', { class: 'hint' }, `${x.members.length} ${x.members.length === 1 ? 'person' : 'people'}${x.albumTitle ? ` · album: ${x.albumTitle}` : ''}`)), h('span', { class: 'muted' }, 'Edit'))))) : null,
     h('h2', {}, 'Shared albums'),
@@ -1918,13 +1832,13 @@ async function CirclesPage() {
 async function CircleEditPage(id) {
   const [friends, circles] = await Promise.all([api('GET', '/api/friends'), api('GET', '/api/circles')]);
   const c = id === 'new' ? { name: '', albumTitle: '', members: [] } : circles.mine.find((x) => String(x.id) === id);
-  if (!c) throw new Error('Circle not found.');
+  if (!c) throw new Error('Group not found.');
   const name = h('input', { type: 'text', value: c.name, maxLength: 40, placeholder: 'Family' });
   const albumOn = h('input', { type: 'checkbox', id: 'albumon', checked: !!c.albumTitle });
   const album = h('input', { type: 'text', value: c.albumTitle || '', maxLength: 60, placeholder: 'Lisbon 2026' });
   const chosen = new Set(c.members.map((m) => m.id));
   const err = h('div', { class: 'error' });
-  return h('div', {}, topbar(id === 'new' ? 'New circle' : c.name, { back: '/circles' }), h('div', { class: 'page' },
+  return h('div', {}, topbar(id === 'new' ? 'New group' : c.name, { back: '/circles' }), h('div', { class: 'page' },
     h('div', { class: 'field' }, h('label', {}, 'Name (only you see this)'), name),
     h('label', {}, 'Who’s in it'),
     friends.length ? h('ul', { class: 'list' }, friends.map((f) => {
@@ -1932,7 +1846,7 @@ async function CircleEditPage(id) {
       return h('li', {}, cb, avatar(f, 32), h('label', { for: `f${f.id}`, style: { margin: 0, fontWeight: 400, flex: 1 } }, f.displayName));
     })) : h('p', { class: 'muted' }, 'Add people to your circle first.'),
     h('div', { class: 'card stack', style: { marginTop: '16px' } }, h('div', { class: 'row' }, albumOn, h('label', { for: 'albumon', style: { margin: 0 } }, 'Shared album')),
-      h('div', { class: 'hint' }, 'Everyone in the circle can add photos. Additions arrive with deliveries and don’t count as anyone’s daily post.'), album),
+      h('div', { class: 'hint' }, 'Everyone in the group can add photos. Additions arrive with deliveries and don’t count as anyone’s daily post.'), album),
     err,
     h('div', { class: 'row', style: { marginTop: '16px' } },
       h('button', { class: 'btn primary', onclick: async () => {
@@ -2150,6 +2064,43 @@ function ImportPage() {
     } catch (e) { results.replaceChildren(h('p', { class: 'error' }, e.message)); }
   });
   return h('div', {}, topbar('Import', { back: '/you' }), body);
+}
+
+/** Privacy policy and terms: plain language, matching what the code actually does. */
+function LegalPage(which) {
+  const sec = (title, ...ps) => h('section', { class: 'legal-sec' }, h('h2', {}, title), ps.map((x) => h('p', {}, x)));
+  const back = state.me ? '/settings' : '/signup';
+  const body = which === 'privacy' ? [
+    h('h1', {}, 'Privacy policy'), h('p', { class: 'muted' }, 'Finite 1.0 · Short version: we keep what the app needs to work, nothing to sell, and no tracking.'),
+    sec('What Finite stores',
+      'Your account: name, username, a scrambled (hashed) password, optional bio, optional birthday (month and day only) and your time zone.',
+      'What you share: your photos and captions, likes, comments, who is in your circle, who you follow and who follows you, groups and shared albums, plans and things you did instead.',
+      'To run deliveries: which posts you have seen, when each delivery session started and ended, and how many minutes a day you spend in Finite (shown only to you, in Your week).',
+      'Your settings: bedtime, Today card choices (a town name for weather, calendar links you add, which apps you prefer) and Instagram accounts you follow through Finite.'),
+    sec('What Finite does not collect',
+      'No email or phone number. No GPS location: photos are re-encoded on your device, which removes location data before upload. No contacts, no advertising IDs, no ads, no tracking or analytics companies, and nothing is sold.'),
+    sec('Who can see what',
+      'Posts go to the audience you choose: your followers and circle, only your circle, or a group. Comments are seen only by the poster’s circle. Nobody sees follower, like or comment counts; only you see who liked your posts. Your week is only for you.'),
+    sec('Other services Finite talks to',
+      'Weather comes from Open-Meteo using the town you typed. Calendar links you add are read by Finite’s server. Public Instagram accounts you follow are fetched by Finite’s server from Instagram’s public pages, and their pictures are cached there, so your phone never contacts Instagram. Finite isn’t affiliated with Instagram or Meta.'),
+    sec('Keeping and deleting',
+      'Your data stays until you delete it. Deleting a post removes it and its photos. Settings → Delete account removes your account, posts, photos, comments, likes, follows and settings straight away. Login sessions expire after 90 days.'),
+    sec('Safety',
+      'You can report a post, comment or person, and block anyone. Reports go to the people who run this Finite server, who can remove content that breaks the Terms.'),
+    sec('Changes', 'If this policy changes, the new version appears here with the app update.'),
+  ] : [
+    h('h1', {}, 'Terms'), h('p', { class: 'muted' }, 'Finite 1.0 · By using Finite you agree to these terms.'),
+    sec('Be someone people would want in their circle',
+      'Post only photos you have the right to share. No harassment, threats, hate, nudity or sexual content, content that exploits minors, spam, scams, or anything illegal. Don’t pretend to be someone else.'),
+    sec('Your content', 'You own what you post. You let Finite store it and show it to the audience you chose, only to run the app. Delete it any time.'),
+    sec('Reports and removal', 'Anyone can report content or block people. Content that breaks these terms is removed, and accounts that keep breaking them are closed. Objectionable content is acted on within 24 hours of a report.'),
+    sec('Age', 'You must be at least 13 years old to use Finite.'),
+    sec('The service', 'Finite is provided as is. It may change, and features can be added or removed. We try to keep it running but can’t promise it always will be.'),
+    sec('Leaving', 'You can delete your account in Settings at any time.'),
+  ];
+  const page = h('div', { class: 'legal' }, topbar(which === 'privacy' ? 'Privacy' : 'Terms', { back }), h('div', { class: 'page' }, body));
+  if (!state.me) page.dataset.bare = '1';
+  return page;
 }
 
 function AboutPage() {
