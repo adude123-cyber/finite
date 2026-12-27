@@ -474,6 +474,15 @@ function circleRow(friends, items, me) {
 }
 
 /** The delivery: posts newest first, each counted once it's really been on screen. */
+/** For now: the latest post from each person and account you follow, under anything new. */
+function latestSection(f, hasNew) {
+  if (!f.latest?.length) return null;
+  return h('section', { class: 'latest-sec' },
+    h('div', { class: 'delivery-head' }, h('div', {}, h('h2', {}, hasNew ? 'Latest from everyone' : 'Latest posts'),
+      h('div', { class: 'hint' }, 'The newest post from each person you follow, newest first'))),
+    f.latest.map((it) => it.kind === 'ig' ? igCard(it.ig, { label: null }) : postCard(it.post, { label: null })));
+}
+
 function deliveryItems(f, list) {
   const timers = new Map();
   const io = new IntersectionObserver((entries) => {
@@ -543,6 +552,8 @@ async function HomePage() {
       h('b', {}, `That’s ${n} visits in the last hour.`),
       h('p', {}, `Nothing new arrives until ${f.nextDelivery ? timeFmt(f.nextDelivery) : 'the top of the hour'}. Maybe the urge is boredom, not missing out?`),
       h('a', { class: 'btn small', href: '#/instead' }, 'Find something to do instead')));
+    const latest = latestSection(f, false);
+    if (latest) list.append(latest);
     list.append(quoteBlock(f));
     return page;
   }
@@ -552,6 +563,8 @@ async function HomePage() {
       h('div', { class: 'hint' }, posts.length ? `${posts.length} post${posts.length === 1 ? '' : 's'} from ${people} ${people === 1 ? 'person' : 'people'}, newest first` : 'Nothing new this hour')),
     f.testMode || !posts.length ? null : h('span', { class: 'hint' }, `Next ${timeFmt(f.nextDelivery)}`)));
   deliveryItems(f, list);
+  const latest = latestSection(f, posts.length > 0);
+  if (latest) list.append(latest);
 
   // The end of this delivery.
   const done = h('button', { class: 'btn primary', onclick: async () => {

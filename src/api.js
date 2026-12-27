@@ -12,6 +12,8 @@ import { createInstagram, normalizeUsername, IgError } from './instagram.js';
 
 const DAY = 86400_000;
 const SESSION_DAYS = 90;
+// For now, Home always shows the latest post from each person you follow under anything new. Set to false to go back to strictly finite deliveries.
+const SHOW_LATEST = process.env.FINITE_SHOW_LATEST !== '0';
 const MAX_PHOTOS = 10;
 const MAX_SOURCES = 12;
 const PER_SOURCE = 5;
@@ -172,6 +174,19 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
 
   // ---------- the feed ----------
 
+  /** For now: the latest post from each person and Instagram account you follow, so Home is never empty. */
+  function latestFromEach(u, skip = new Set()) {
+    const posts = q(`SELECT p.* FROM posts p
+      WHERE p.imported = 0 AND p.user_id != $me AND p.album_circle_id IS NULL AND ${VISIBLE_SQL}
+        AND p.id = (SELECT MAX(p2.id) FROM posts p2 WHERE p2.user_id = p.user_id AND p2.imported = 0 AND p2.album_circle_id IS NULL)
+      ORDER BY p.created_at DESC LIMIT 60`).all({ me: u.id })
+      .filter((p) => !skip.has(`p${p.id}`)).map((p) => ({ at: p.created_at, item: { kind: 'post', post: postDTO(p, u.id), label: 'Latest' } }));
+    const igs = q(`SELECT m.* FROM ig_follows f JOIN ig_media m ON m.username = f.username
+      WHERE f.user_id = ? AND m.posted_at = (SELECT MAX(m2.posted_at) FROM ig_media m2 WHERE m2.username = f.username)`).all(u.id)
+      .filter((m) => !skip.has(`i${m.id}`)).map((m) => ({ at: m.posted_at, item: { kind: 'ig', ig: { ...ig.mediaDTO(m), account: ig.account(m.username) }, label: 'Latest' } }));
+    return [...posts, ...igs].sort((a, b) => b.at - a.at).map((x) => x.item);
+  }
+
   function unseenDelivered(u, s, limit = 1000) {
     const t = ms();
     const ld = RD.lastDelivery(now(), u.tz, s.deliveries).getTime();
@@ -220,7 +235,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       const st = R.sessionState(row, t);
       if (st === 'ended') {
         if (row.ended_at == null) { row.ended_at = row.last_seen_at + R.SESSION_GRACE_MS; q('UPDATE feed_sessions SET ended_at = ? WHERE user_id = ? AND delivery_at = ?').run(row.ended_at, u.id, ld); }
-        return { ...base, state: 'waiting', items: [], summary: sessionSummary(u, row) };
+        return { ...base, state: 'waiting', items: [], latest: SHOW_LATEST ? latestFromEach(u) : [], summary: sessionSummary(u, row) };
       }
       if (st === 'new') q('INSERT INTO feed_sessions (user_id, delivery_at, started_at, last_seen_at) VALUES (?, ?, ?, ?)').run(u.id, ld, t, t);
       else q('UPDATE feed_sessions SET last_seen_at = ? WHERE user_id = ? AND delivery_at = ?').run(t, u.id, ld);
@@ -278,7 +293,8 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       });
       if (mem) items.push({ kind: 'memory', ref: String(mem.id), yearsAgo: thisYear - R.local(new Date(mem.taken_at ?? mem.created_at), u.tz).y, post: postDTO(mem, u.id) });
     }
-    return { ...base, state: items.some((i) => i.kind !== 'birthday') ? 'ok' : 'caughtup', items };
+    const shown = new Set(items.flatMap((i) => i.post ? [`p${i.post.id}`] : i.ig ? [`i${i.ig.id}`] : []));
+    return { ...base, state: items.some((i) => i.kind !== 'birthday') ? 'ok' : 'caughtup', items, latest: SHOW_LATEST ? latestFromEach(u, shown) : [] };
   }
 
   /** "I'm done": spend this delivery now. */

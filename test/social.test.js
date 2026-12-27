@@ -229,3 +229,19 @@ test('your week: time here, deliveries read, things done instead, days you poste
   assert.ok(w.week.at(-1).minutes >= 1);
   assert.equal((await client().get('/api/me/week')).status, 401);
 });
+
+test('for now: the feed always carries the latest post from each person you follow', async () => {
+  const a = client(), b = client();
+  await signup(a, 'lark'); await signup(b, 'finch');
+  await post(b, { caption: 'Older' }); clock += 60_000;
+  await a.post('/api/follows', { username: 'finch' });
+  clock += 2 * 3600_000;
+  const first = (await a.get('/api/feed')).body;
+  const p = first.items.find((i) => i.post?.caption === 'Older');
+  assert.ok(p, 'shown as new first');
+  assert.ok(!first.latest.some((i) => i.post?.id === p.post.id), 'never listed twice');
+  await a.post('/api/views', { postId: p.post.id });
+  const again = (await a.get('/api/feed')).body;
+  assert.ok(again.latest.some((i) => i.post?.caption === 'Older'), 'still there once seen');
+  assert.ok(!(await client().get('/api/feed')).body?.latest);
+});
