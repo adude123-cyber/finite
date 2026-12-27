@@ -59,6 +59,19 @@ function avatar(user, size = 36) {
 }
 
 const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+/** Short, calm times for post headers: 12m, 3h, Yesterday, Mon, Dec 3. */
+function ago(ts) {
+  if (!ts) return '';
+  const d = Date.now() - ts;
+  if (d < 60_000) return 'now';
+  if (d < 3600_000) return `${Math.floor(d / 60_000)}m`;
+  const t = new Date(ts), n = new Date();
+  if (t.toDateString() === n.toDateString()) return `${Math.floor(d / 3600_000)}h`;
+  const y = new Date(n); y.setDate(n.getDate() - 1);
+  if (t.toDateString() === y.toDateString()) return 'Yesterday';
+  if (d < 6 * 86400_000) return t.toLocaleDateString([], { weekday: 'short' });
+  return t.toLocaleDateString([], t.getFullYear() === n.getFullYear() ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
+}
 const timeFmt = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const minToTime = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 const timeToMin = (s) => { const [a, b] = s.split(':').map(Number); return a * 60 + b; };
@@ -301,17 +314,39 @@ function ResetPage(token) {
 
 // ---------- post card ----------
 
-function postCard(post, { label, detail } = {}) {
-  const ar = post.photos[0] ? `${post.photos[0].width} / ${post.photos[0].height}` : '4 / 5';
-  const slides = h('div', { class: 'slides', tabindex: 0, 'aria-label': `${post.photos.length} photo${post.photos.length > 1 ? 's' : ''}` },
-    post.photos.map((p, i) => h('div', { class: 'slide', style: { '--ar': ar } }, h('img', { src: p.url, alt: p.alt || `Photo ${i + 1} by ${post.author.displayName}`, loading: 'lazy', decoding: 'async', draggable: false }))));
-  const dots = post.photos.length > 1 ? h('div', { class: 'dots', 'aria-hidden': 'true' }, post.photos.map((_, i) => h('i', { class: i === 0 ? 'on' : '' }))) : null;
-  if (dots) slides.addEventListener('scroll', () => {
-    const i = Math.round(slides.scrollLeft / slides.clientWidth);
-    [...dots.children].forEach((d, j) => d.classList.toggle('on', i === j));
-  }, { passive: true });
+/** Photos, swipeable, with a quiet counter and dots over the picture. */
+function photoCarousel(photos, altFor) {
+  const ar = photos[0]?.width && photos[0]?.height ? Math.min(1.91, Math.max(0.8, photos[0].width / photos[0].height)) : 0.8;
+  const slides = h('div', { class: 'slides', tabindex: 0, 'aria-label': `${photos.length} photo${photos.length > 1 ? 's' : ''}` },
+    photos.map((p, i) => h('div', { class: 'slide', style: { '--ar': String(ar) } }, h('img', { src: p.url, alt: p.alt || altFor(i), loading: 'lazy', decoding: 'async', draggable: false, onload: (e) => e.target.classList.add('in') }))));
   const carousel = h('div', { class: 'carousel' }, slides);
+  if (photos.length > 1) {
+    const count = h('span', { class: 'count', 'aria-hidden': 'true' }, `1/${photos.length}`);
+    const dots = h('div', { class: 'dots', 'aria-hidden': 'true' }, photos.map((_, i) => h('i', { class: i === 0 ? 'on' : '' })));
+    slides.addEventListener('scroll', () => {
+      const i = Math.round(slides.scrollLeft / slides.clientWidth);
+      [...dots.children].forEach((d, j) => d.classList.toggle('on', i === j));
+      count.textContent = `${i + 1}/${photos.length}`;
+    }, { passive: true });
+    carousel.append(count, dots);
+  }
+  return { carousel, slides };
+}
 
+/** A caption that stays two lines until you ask for more. */
+function captionEl(name, text) {
+  if (!text) return null;
+  const el = h('p', { class: 'caption' }, h('b', {}, name), ' ', text);
+  if (text.length > 110 || text.includes('\n')) {
+    el.classList.add('clamp');
+    const more = h('button', { class: 'more-link', onclick: () => { el.classList.remove('clamp'); more.remove(); } }, 'more');
+    return h('div', {}, el, more);
+  }
+  return el;
+}
+
+function postCard(post, { label, detail } = {}) {
+  const { carousel, slides } = photoCarousel(post.photos, (i) => `Photo ${i + 1} by ${post.author.displayName}`);
   let heart = null;
   const setLiked = async (liked, burst) => {
     if (post.mine) return;
@@ -330,23 +365,31 @@ function postCard(post, { label, detail } = {}) {
     });
     slides.addEventListener('dblclick', () => setLiked(true, true));
   }
-
-  const meta = [post.imported ? `${when(post.takenAt)} · from your archive` : post.takenAt ? when(post.takenAt) : when(post.createdAt)];
-  if (post.album) meta.push(`in ${post.album}`);
-  return h('article', { class: 'post', 'data-id': post.id },
-    label ? h('div', { class: 'label-row' }, h('span', { class: 'pill' }, label)) : null,
-    post.instead ? h('div', { class: 'label-row' }, h('span', { class: 'pill instead' }, 'Instead of scrolling: ', post.instead)) : null,
-    h('header', {}, h('a', { class: 'who row', href: `#/u/${encodeURIComponent(post.author.username)}`, style: { gap: '10px', flexWrap: 'nowrap' } },
-      avatar(post.author, 36), h('div', {}, h('div', { class: 'name' }, post.author.displayName, post.fromCircle ? h('span', { class: 'circle-dot', title: 'In your circle', 'aria-label': 'in your circle' }) : null), h('div', { class: 'meta' }, meta.join(' · ')))),
-      post.mine ? null : h('button', { class: 'btn ghost more', 'aria-label': 'More', onclick: () => postMenu(post) }, icon('more'))),
-    carousel, dots,
+  const time = post.imported ? post.takenAt : post.takenAt || post.createdAt;
+  const sub = [label ? h('span', { class: 'tag' }, label) : null,
+    post.instead ? h('span', { class: 'tag instead' }, `Instead of scrolling: ${post.instead}`) : null,
+    post.imported ? h('span', {}, 'From your archive') : null,
+    post.location ? h('span', {}, post.location) : null,
+    post.album ? h('span', {}, `in ${post.album}`) : null].filter(Boolean);
+  const href = `#/u/${encodeURIComponent(post.author.username)}`;
+  return h('article', { class: `post${detail ? ' detail' : ''}`, 'data-id': post.id },
+    h('header', {},
+      h('a', { class: 'who', href }, avatar(post.author, 34),
+        h('div', { class: 'who-text' },
+          h('div', { class: 'name-line' }, h('span', { class: 'name' }, post.author.displayName),
+            post.fromCircle ? h('span', { class: 'circle-dot', title: 'In your circle', 'aria-label': 'in your circle' }) : null,
+            h('span', { class: 'time' }, ago(time))),
+          sub.length ? h('div', { class: 'sub' }, sub) : null)),
+      post.mine ? null : h('button', { class: 'icon-btn more', 'aria-label': 'More', onclick: () => postMenu(post) }, icon('more'))),
+    carousel,
     h('div', { class: 'actions' }, heart,
-      post.canComment ? h('a', { class: 'comment-btn', href: `#/p/${post.id}`, 'aria-label': post.hasComments ? 'Comments' : 'Comment' }, icon('comment'), h('span', {}, post.hasComments ? 'Comments' : 'Comment')) : null,
-      post.mine && post.audience && post.audience !== 'followers' ? h('span', { class: 'hint', style: { marginLeft: 'auto' } }, post.circle ? `Only ${post.circle}` : 'Circle only') : null),
-    post.caption ? h('div', { class: 'caption' }, h('b', {}, post.author.displayName), post.caption) : null,
-    post.location ? h('div', { class: 'where' }, '📍 ', post.location) : null,
-    post.mine ? h('div', { class: 'likers' }, post.likers?.length ? `Liked by ${post.likers.map((l) => l.displayName).join(', ')}` : 'No likes yet. That’s fine.', post.circle ? ` · Shared with ${post.circle}` : '') : null,
-    detail && post.mine ? h('div', { style: { padding: '12px 16px 0' } }, h('button', { class: 'btn danger', onclick: async () => {
+      post.canComment ? h('a', { class: 'icon-btn comment-btn', href: `#/p/${post.id}`, 'aria-label': post.hasComments ? 'Comments' : 'Comment' }, icon('comment')) : null,
+      h('span', { class: 'spacer' }),
+      post.mine && post.audience && post.audience !== 'followers' ? h('span', { class: 'aud' }, post.circle ? `Only ${post.circle}` : 'Circle only') : null),
+    post.mine ? h('div', { class: 'likers' }, post.likers?.length ? `Liked by ${post.likers.map((l) => l.displayName).join(', ')}` : 'No likes yet. That’s fine.') : null,
+    captionEl(post.author.displayName, post.caption),
+    post.hasComments && !detail ? h('a', { class: 'view-comments', href: `#/p/${post.id}` }, 'View comments') : null,
+    detail && post.mine ? h('div', { style: { padding: '14px 16px 0' } }, h('button', { class: 'btn ghost danger small', onclick: async () => {
       if (!confirm('Delete this post? This can’t be undone.')) return;
       await api('DELETE', `/api/posts/${post.id}`); toast('Deleted'); go('/you');
     } }, 'Delete post')) : null);
@@ -361,17 +404,16 @@ function igAvatar(a, size) {
 
 function igCard(m, { label } = {}) {
   const a = m.account || { username: m.username, name: m.username };
-  const slides = h('div', { class: 'slides', tabindex: 0, 'aria-label': `${m.photos.length} photo${m.photos.length > 1 ? 's' : ''}` },
-    m.photos.map((p, i) => h('div', { class: 'slide', style: { '--ar': '4 / 5' } }, h('img', { src: p.url, alt: `Photo ${i + 1} from ${a.name}`, loading: 'lazy', decoding: 'async', draggable: false }))));
-  const dots = m.photos.length > 1 ? h('div', { class: 'dots', 'aria-hidden': 'true' }, m.photos.map((_, i) => h('i', { class: i === 0 ? 'on' : '' }))) : null;
-  if (dots) slides.addEventListener('scroll', () => { const i = Math.round(slides.scrollLeft / slides.clientWidth); [...dots.children].forEach((d, j) => d.classList.toggle('on', i === j)); }, { passive: true });
-  const cap = m.caption ? (m.caption.length > 280 ? m.caption.slice(0, 280).trimEnd() + '…' : m.caption) : '';
+  const { carousel } = photoCarousel(m.photos, (i) => `Photo ${i + 1} from ${a.name}`);
+  const cap = m.caption && m.caption.length > 600 ? m.caption.slice(0, 600).trimEnd() + '…' : m.caption;
   return h('article', { class: 'post ig-post' },
-    label ? h('div', { class: 'label-row' }, h('span', { class: 'pill' }, label)) : null,
-    h('header', {}, h('a', { class: 'who row', href: `#/ig/${encodeURIComponent(a.username)}`, style: { gap: '10px', flexWrap: 'nowrap' } }, igAvatar(a, 36),
-      h('div', {}, h('div', { class: 'name' }, a.name), h('div', { class: 'meta' }, `@${a.username} · Instagram · ${when(m.date)}`)))),
-    h('div', { class: 'carousel' }, slides), dots,
-    cap ? h('p', { class: 'caption' }, h('b', {}, a.name), ' ', cap) : null);
+    h('header', {},
+      h('a', { class: 'who', href: `#/ig/${encodeURIComponent(a.username)}` }, igAvatar(a, 34),
+        h('div', { class: 'who-text' },
+          h('div', { class: 'name-line' }, h('span', { class: 'name' }, a.name), h('span', { class: 'time' }, ago(m.date))),
+          h('div', { class: 'sub' }, label ? h('span', { class: 'tag' }, label) : null, h('span', {}, `@${a.username} · Instagram`))))),
+    carousel,
+    captionEl(a.name, cap));
 }
 
 function igFollowButton(username, following, after) {
@@ -474,9 +516,9 @@ async function HomePage() {
   const [f, friends, me, t, ins] = await Promise.all([api('GET', '/api/feed'), api('GET', '/api/friends').catch(() => []), api('GET', '/api/me'),
     api('GET', '/api/today').catch(() => null), api('GET', '/api/instead').catch(() => null)]);
   state.me = me;
-  const page = h('div', {}, topbar(null, { right: h('div', { class: 'row', style: { gap: '6px', flexWrap: 'nowrap' } },
+  const page = h('div', { class: 'home-page' }, topbar(null, { right: h('div', { class: 'row', style: { gap: '4px', flexWrap: 'nowrap' } },
     f.testMode ? h('span', { class: 'pill', title: 'No deliveries: posts show right away' }, 'Test mode') : null,
-    h('a', { class: 'btn ghost', href: '#/search', 'aria-label': 'Find people to follow', style: { padding: '8px' } }, icon('search'))) }));
+    h('a', { class: 'icon-btn', href: '#/search', 'aria-label': 'Search people and accounts' }, icon('search'))) }));
   const list = h('div', { class: 'feed' });
   page.append(list);
   if (me.toConfirm) list.append(h('a', { class: 'notice', href: '#/circle' }, `${me.toConfirm} ${me.toConfirm === 1 ? 'person is' : 'people are'} waiting for you to confirm they’re in your circle →`));
@@ -488,11 +530,16 @@ async function HomePage() {
     list.append(endCard('Finite is resting.', `Back at ${timeFmt(f.until)}. Sleep well. Your circle is still here if you need them.`, f));
     return page;
   }
-  const posts = f.items.filter((i) => i.post);
+  const posts = f.items.filter((i) => (i.post || i.ig) && i.kind !== 'memory');
   if (!posts.length && !f.testMode) {
     list.append(quoteBlock(f));
     return page;
   }
+  const people = new Set(posts.map((i) => i.post?.author?.username || i.ig?.username)).size;
+  list.append(h('div', { class: 'delivery-head' },
+    h('div', {}, h('h2', {}, f.testMode ? 'Everything new' : `${timeFmt(f.lastDelivery)} delivery`),
+      h('div', { class: 'hint' }, posts.length ? `${posts.length} post${posts.length === 1 ? '' : 's'} from ${people} ${people === 1 ? 'person' : 'people'}, newest first` : 'Nothing new this hour')),
+    f.testMode || !posts.length ? null : h('span', { class: 'hint' }, `Next ${timeFmt(f.nextDelivery)}`)));
   deliveryItems(f, list);
 
   // The end of this delivery.
@@ -1028,12 +1075,14 @@ async function invite() {
 }
 
 async function PostPage(id) {
-  const page = h('div', {}, topbar(null, { back: '/' }));
+  const page = h('div', { class: 'post-page' }, topbar('Post', { back: '/' }));
   try {
     const p = await api('GET', `/api/posts/${id}`);
-    page.firstChild.firstChild.setAttribute('href', p.mine ? '#/you' : `#/u/${encodeURIComponent(p.author.username)}`);
+    const back = page.firstChild.firstChild;
+    back.setAttribute('href', p.mine ? '#/you' : `#/u/${encodeURIComponent(p.author.username)}`);
+    if (history.length > 1) back.addEventListener('click', (e) => { e.preventDefault(); history.back(); });
     page.append(postCard(p, { detail: true }));
-    if (p.canComment) page.append(await commentsBox(p));
+    if (p.canComment) page.append(...await commentsBox(p));
   } catch (e) {
     page.append(h('div', { class: 'page' }, h('p', {}, e.message)));
   }
@@ -1042,25 +1091,30 @@ async function PostPage(id) {
 
 /** Comments: only the poster's circle can read or write them. No likes on comments, no counts. */
 async function commentsBox(p) {
-  const box = h('section', { class: 'page comments', 'aria-label': 'Comments' });
+  const me = state.me || await api('GET', '/api/me');
   const list = h('ul', { class: 'comment-list' });
   const draw = async () => {
     const r = await api('GET', `/api/posts/${p.id}/comments`);
-    list.replaceChildren(...r.comments.map((c) => h('li', {}, avatar(c.user, 30),
-      h('div', { style: { flex: 1, minWidth: 0 } }, h('div', {}, h('b', {}, c.user.displayName), ' ', c.text), h('div', { class: 'hint' }, when(c.at))),
-      c.canDelete ? h('button', { class: 'btn ghost subtle', 'aria-label': 'Delete comment', onclick: async () => { await api('DELETE', `/api/comments/${c.id}`); draw(); } }, 'Delete')
-        : h('button', { class: 'btn ghost subtle', 'aria-label': 'Report comment', onclick: () => reportSheet('comment', c.id) }, 'Report'))));
-    if (!r.comments.length) list.append(h('li', { class: 'hint' }, 'No comments yet.'));
+    list.replaceChildren(...r.comments.map((c) => h('li', {}, avatar(c.user, 32),
+      h('div', { class: 'c-body' },
+        h('div', {}, h('b', {}, c.user.displayName), ' ', c.text),
+        h('div', { class: 'c-meta' }, h('span', {}, ago(c.at)),
+          c.canDelete ? h('button', { onclick: async () => { await api('DELETE', `/api/comments/${c.id}`); draw(); } }, 'Delete')
+            : h('button', { onclick: () => reportSheet('comment', c.id) }, 'Report'))))));
+    if (!r.comments.length) list.append(h('li', { class: 'c-empty' }, `Only ${p.mine ? 'your' : `${p.author.displayName.split(' ')[0]}’s`} circle can see comments here.`));
   };
   await draw();
-  const ta = h('textarea', { rows: 2, maxLength: 500, placeholder: `Say something to ${p.mine ? 'your circle' : p.author.displayName.split(' ')[0]}…`, 'aria-label': 'Comment' });
-  const err = h('div', { class: 'error' });
-  put(box, h('h2', {}, 'Comments'), h('p', { class: 'hint', style: { marginTop: '-8px' } }, `Only ${p.mine ? 'your' : `${p.author.displayName.split(' ')[0]}’s`} circle sees these.`), list,
-    h('form', { class: 'stack', onsubmit: async (e) => {
-      e.preventDefault(); err.textContent = '';
-      try { await api('POST', `/api/posts/${p.id}/comments`, { text: ta.value }); ta.value = ''; draw(); } catch (x) { err.textContent = x.message; }
-    } }, ta, err, h('button', { class: 'btn primary', type: 'submit' }, 'Comment')));
-  return box;
+  const input = h('input', { type: 'text', maxLength: 500, placeholder: `Add a comment for ${p.mine ? 'your circle' : p.author.displayName.split(' ')[0]}…`, 'aria-label': 'Comment', enterkeyhint: 'send' });
+  const send = h('button', { class: 'send', type: 'submit', disabled: true }, 'Post');
+  input.addEventListener('input', () => { send.disabled = !input.value.trim(); });
+  const bar = h('form', { class: 'comment-bar', onsubmit: async (e) => {
+    e.preventDefault();
+    if (!input.value.trim()) return;
+    send.disabled = true;
+    try { await api('POST', `/api/posts/${p.id}/comments`, { text: input.value }); input.value = ''; await draw(); list.lastElementChild?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+    catch (x) { toast(x.message); send.disabled = false; }
+  } }, avatar(me.user, 32), input, send);
+  return [h('section', { class: 'comments', 'aria-label': 'Comments' }, list), bar];
 }
 
 // ---------- settings ----------

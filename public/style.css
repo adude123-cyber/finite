@@ -370,3 +370,112 @@ input.psearch { background: color-mix(in srgb, var(--ink) 6%, var(--paper)); bor
 input.psearch:focus { border-color: var(--line); }
 .plist .btn.small, .ig-result .btn.small, .row .btn.small { background: color-mix(in srgb, var(--ink) 7%, var(--paper)); border-color: transparent; color: var(--ink); font-weight: 600; }
 .plist .btn.small.primary, .ig-result .btn.small.primary, .row .btn.small.primary { background: var(--ink); color: var(--paper); }
+
+/* Circle row: rings are fixed-size circles with the photo dead centre (inline rings drifted with line height) */
+.friends-row { gap: 12px; padding: 14px 14px 12px; align-items: flex-start; }
+.friend { width: 72px; gap: 6px; }
+.friend .ring { display: grid; place-items: center; box-sizing: border-box; width: 68px; height: 68px; padding: 0; border: 2px solid transparent; border-radius: 50%; line-height: 0; }
+.friend.fresh .ring { border-color: var(--accent); }
+.friend .ring > .avatar { width: 58px !important; height: 58px !important; display: block; }
+.friend .ring.add { width: 68px; height: 68px; border: 1.5px dashed color-mix(in srgb, var(--ink) 25%, transparent); line-height: 1; }
+.friend .plus { right: 2px; bottom: 2px; line-height: 1; }
+.friend .fname { max-width: 72px; text-align: center; line-height: 1.2; }
+/* Cards under the row: same side margins as everything else */
+.today-slot { padding: 14px 14px 4px; }
+.notice { margin: 12px 14px 0; }
+.feed > .specialcard { margin: 14px; }
+.label-row { padding: 12px 16px 0; }
+
+/* ================= Redesign: Home and posts ================= */
+.icon-btn { display: inline-grid; place-items: center; width: 40px; height: 40px; border: 0; background: none; color: var(--ink); border-radius: 50%; cursor: pointer; padding: 0; text-decoration: none; }
+.icon-btn svg { width: 24px; height: 24px; }
+.icon-btn:active { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+.topbar .icon-btn svg { width: 24px; height: 24px; }
+.tabbar .post-btn svg { width: 26px; height: 26px; }
+.tabbar a { gap: 3px; }
+
+/* Circle row, Instagram-style rings: colour, a paper gap, then the photo */
+.home-page .friends-row { background: transparent; border-bottom: 0; padding: 10px 12px 6px; gap: 10px; }
+.friend { width: 70px; }
+.friend .ring { width: 66px; height: 66px; padding: 2px; border: 0; background: color-mix(in srgb, var(--ink) 12%, transparent); }
+.friend.fresh .ring { background: var(--accent); }
+.friend .ring > .avatar { width: 62px !important; height: 62px !important; border: 2.5px solid var(--paper); box-sizing: border-box; }
+.friend .ring.add { background: none; border: 1.5px dashed color-mix(in srgb, var(--ink) 25%, transparent); }
+.friend:first-child .ring { background: none; }
+.friend .plus { right: 1px; bottom: 1px; width: 20px; height: 20px; font-size: .85rem; border: 2px solid var(--paper); background: var(--accent); color: #fff; }
+.friend .fname { font-size: .72rem; }
+.friend.fresh .fname { color: var(--ink); font-weight: 600; }
+
+/* Today: a compact card */
+.today-slot { padding: 8px 14px 6px; }
+.today-slot .today { padding: 14px 16px; border-radius: 16px; margin: 0; box-shadow: 0 1px 0 color-mix(in srgb, var(--ink) 4%, transparent); }
+.today-slot .today-head { margin-bottom: 4px; font-size: .9rem; }
+.today-slot .today-temp { font-size: 1.6rem; }
+.today-slot .today-links { margin-top: 10px; padding-top: 10px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.today-slot .today-links::-webkit-scrollbar { display: none; }
+.today-slot .today-links a { min-height: 32px; padding: 5px 12px; font-size: .84rem; flex: none; }
+.today-slot .today-credit { margin-top: 8px; font-size: .66rem; }
+
+/* The delivery */
+.delivery-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; padding: 18px 16px 8px; }
+.delivery-head h2 { margin: 0; font-size: 1.15rem; }
+.delivery-head .hint { margin-top: 2px; }
+.feed { scroll-snap-type: none; }
+.post { background: transparent; border-bottom: 0; padding: 0 0 22px; scroll-snap-align: none; }
+.post + .post, .specialcard + .post { border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent); padding-top: 4px; }
+.post header { display: flex; align-items: center; gap: 6px; padding: 10px 8px 10px 14px; }
+.post header .who { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; text-decoration: none; color: var(--ink); }
+.who-text { min-width: 0; line-height: 1.25; }
+.name-line { display: flex; align-items: baseline; gap: 6px; white-space: nowrap; }
+.name-line .name { font-weight: 600; font-size: .95rem; overflow: hidden; text-overflow: ellipsis; }
+.name-line .time { color: var(--muted); font-size: .82rem; }
+.name-line .time::before { content: "·"; margin-right: 6px; }
+.post .sub { display: flex; flex-wrap: wrap; gap: 0 8px; font-size: .78rem; color: var(--muted); }
+.post .sub > span + span::before { content: "·"; margin-right: 8px; }
+.post .tag { color: var(--accent); font-weight: 600; }
+.post .tag.instead { color: var(--calm); }
+.post header .more { color: var(--muted); }
+.post header .more svg { width: 22px; height: 22px; }
+.post header .circle-dot { margin: 0 0 1px; align-self: center; }
+
+.carousel { position: relative; background: color-mix(in srgb, var(--ink) 5%, var(--paper)); }
+.slide { aspect-ratio: var(--ar, .8); background: transparent; }
+.slide img { opacity: 0; transition: opacity .35s ease; }
+.slide img.in { opacity: 1; }
+.carousel .count { position: absolute; top: 12px; right: 12px; padding: 3px 9px; border-radius: 999px; background: rgb(0 0 0 / .55); color: #fff; font-size: .75rem; font-weight: 600; font-variant-numeric: tabular-nums; pointer-events: none; }
+.carousel .dots { position: absolute; left: 0; right: 0; bottom: 10px; padding: 0; pointer-events: none; }
+.carousel .dots i { background: rgb(255 255 255 / .55); width: 6px; height: 6px; box-shadow: 0 0 3px rgb(0 0 0 / .3); }
+.carousel .dots i.on { background: #fff; transform: none; }
+
+.post .actions { display: flex; align-items: center; gap: 2px; padding: 6px 8px 0; }
+.post .actions .spacer { flex: 1; }
+.post .heart { width: 42px; height: 42px; padding: 0; }
+.post .heart svg { width: 26px; height: 26px; }
+.post .comment-btn svg { width: 25px; height: 25px; }
+.post .aud { font-size: .78rem; color: var(--muted); padding-right: 8px; }
+.post .likers { padding: 2px 16px 0; font-size: .85rem; }
+.post .caption { padding: 4px 16px 0; margin: 0; font-size: .95rem; line-height: 1.42; }
+.post .caption b { margin-right: 2px; }
+.post .caption.clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.more-link { border: 0; background: none; padding: 2px 16px 0; color: var(--muted); font: inherit; font-size: .9rem; cursor: pointer; }
+.view-comments { display: block; padding: 6px 16px 0; color: var(--muted); font-size: .9rem; text-decoration: none; }
+.ig-post .caption { padding-bottom: 0; }
+.feed > .specialcard { margin: 8px 14px 14px; }
+.delivery-end { border-bottom: 0; border-top: 1px solid var(--line); padding: 30px 24px 22px; }
+
+/* Viewing a post: comments with a composer pinned above the tab bar */
+.post-page .post { padding-bottom: 8px; }
+.comments { padding: 4px 16px 96px; border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent); }
+.comment-list { list-style: none; padding: 10px 0 0; margin: 0; display: grid; gap: 16px; }
+.comment-list li { display: flex; gap: 12px; align-items: flex-start; }
+.c-body { flex: 1; min-width: 0; font-size: .93rem; line-height: 1.4; overflow-wrap: anywhere; }
+.c-body b { font-weight: 600; }
+.c-meta { display: flex; gap: 14px; margin-top: 3px; font-size: .78rem; color: var(--muted); }
+.c-meta button { border: 0; background: none; padding: 0; font: inherit; color: var(--muted); font-weight: 600; cursor: pointer; }
+.c-empty { color: var(--muted); font-size: .9rem; justify-content: center; padding: 18px 0; }
+.comment-bar { position: fixed; z-index: 9; left: 0; right: 0; bottom: calc(var(--tabbar) + env(safe-area-inset-bottom)); max-width: 540px; margin: 0 auto;
+  display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: color-mix(in srgb, var(--paper) 94%, transparent); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-top: 1px solid var(--line); }
+.comment-bar input { flex: 1; min-width: 0; border-radius: 999px; padding: 9px 14px; border: 1px solid var(--line); background: var(--card); font-size: .95rem; }
+.comment-bar .send { border: 0; background: none; color: var(--accent); font-weight: 700; font-size: .95rem; padding: 6px 4px; cursor: pointer; }
+.comment-bar .send:disabled { opacity: .4; cursor: default; }
+.icon-btn.more svg, .btn .more svg, button[aria-label="More"] svg { fill: currentColor; }
