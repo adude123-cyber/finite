@@ -18,6 +18,9 @@ const app = createApp({
   downloadURL: process.env.FINITE_DOWNLOAD_URL || null,
   // FINITE_NO_DELIVERIES=1: test mode, posts show right away instead of on the hour.
   instantDelivery: process.env.FINITE_NO_DELIVERIES === '1',
+  // Follow public Instagram accounts without anyone linking theirs: one Instagram professional account
+  // owned by whoever runs this Finite does the lookups (Meta's Business Discovery API).
+  instagram: { token: process.env.FINITE_IG_TOKEN, userId: process.env.FINITE_IG_USER_ID, graph: process.env.FINITE_IG_GRAPH },
 });
 const server = http.createServer((req, res) => app.handle(req, res));
 server.listen(port, host, () => {
@@ -28,5 +31,8 @@ const fetchSources = () => app.fetchAllSources().catch((e) => console.error('sou
 setTimeout(fetchSources, 5_000);
 setInterval(fetchSources, 30 * 60_000).unref();
 setInterval(() => app.cleanup(), 6 * 3600_000).unref();
+const syncIg = () => app.syncInstagram().catch((e) => console.error('instagram sync', e));
+setTimeout(syncIg, 8_000);
+setInterval(syncIg, 30 * 60_000).unref();
 
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { server.close(); app.close(); process.exit(0); });

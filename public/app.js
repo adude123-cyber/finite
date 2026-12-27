@@ -147,8 +147,10 @@ async function render() {
       case '': view = await HomePage(); break;
       case 'feed': view = await HomePage(); break;
       case 'search': view = await SearchPage(); break;
-      case 'circle': view = await CirclePage(); break;
-      case 'following': view = await FollowingPage(); break;
+      case 'ig': view = await IgProfilePage(decodeURIComponent(b)); break;
+      case 'circle': view = await PeoplePage('circle'); break;
+      case 'following': view = await PeoplePage('following'); break;
+      case 'followers': view = await PeoplePage('followers'); break;
       case 'c': view = await ScanPage(b); break;
       case 'setup': view = await SetupPage(Number(b) || 1); break;
       case 'admin': view = await AdminPage(); break;
@@ -167,11 +169,10 @@ async function render() {
       case 'u': view = await ProfilePage(decodeURIComponent(b), false); break;
       case 'p': view = await PostPage(b); break;
       case 'settings': view = await SettingsPage(); break;
-      case 'friends': view = await CirclePage(); break;
+      case 'friends': view = await PeoplePage('circle'); break;
       case 'circles': view = b ? await CircleEditPage(b) : await CirclesPage(); break;
       case 'album': view = await AlbumPage(b); break;
       case 'import': view = ImportPage(); break;
-      case 'mac': view = await MacPage(); break;
       case 'today': view = await TodaySetupPage(); break;
       case 'apps': view = await AppsPage(); break;
       case 'share-setup': view = SharePage(); break;
@@ -351,6 +352,59 @@ function postCard(post, { label, detail } = {}) {
     } }, 'Delete post')) : null);
 }
 
+// ---------- Instagram accounts you follow (public Creator and Business accounts) ----------
+
+function igAvatar(a, size) {
+  return a?.picture ? h('img', { class: 'avatar', src: a.picture, alt: '', width: size, height: size, style: { width: `${size}px`, height: `${size}px` } })
+    : h('span', { class: 'avatar', style: { width: `${size}px`, height: `${size}px`, fontSize: `${size * 0.42}px` } }, (a?.name || a?.username || '?')[0].toUpperCase());
+}
+
+function igCard(m, { label } = {}) {
+  const a = m.account || { username: m.username, name: m.username };
+  const slides = h('div', { class: 'slides', tabindex: 0, 'aria-label': `${m.photos.length} photo${m.photos.length > 1 ? 's' : ''}` },
+    m.photos.map((p, i) => h('div', { class: 'slide', style: { '--ar': '4 / 5' } }, h('img', { src: p.url, alt: `Photo ${i + 1} from ${a.name}`, loading: 'lazy', decoding: 'async', draggable: false }))));
+  const dots = m.photos.length > 1 ? h('div', { class: 'dots', 'aria-hidden': 'true' }, m.photos.map((_, i) => h('i', { class: i === 0 ? 'on' : '' }))) : null;
+  if (dots) slides.addEventListener('scroll', () => { const i = Math.round(slides.scrollLeft / slides.clientWidth); [...dots.children].forEach((d, j) => d.classList.toggle('on', i === j)); }, { passive: true });
+  const cap = m.caption ? (m.caption.length > 280 ? m.caption.slice(0, 280).trimEnd() + '…' : m.caption) : '';
+  return h('article', { class: 'post ig-post' },
+    label ? h('div', { class: 'label-row' }, h('span', { class: 'pill' }, label)) : null,
+    h('header', {}, h('a', { class: 'who row', href: `#/ig/${encodeURIComponent(a.username)}`, style: { gap: '10px', flexWrap: 'nowrap' } }, igAvatar(a, 36),
+      h('div', {}, h('div', { class: 'name' }, a.name), h('div', { class: 'meta' }, `@${a.username} · Instagram · ${when(m.date)}`)))),
+    h('div', { class: 'carousel' }, slides), dots,
+    cap ? h('p', { class: 'caption' }, h('b', {}, a.name), ' ', cap) : null);
+}
+
+function igFollowButton(username, following, after) {
+  const b = h('button', { class: `btn small${following ? '' : ' primary'}` }, following ? 'Following' : 'Follow');
+  b.onclick = async () => {
+    b.disabled = true;
+    try {
+      if (following) await api('DELETE', `/api/ig/follows/${encodeURIComponent(username)}`);
+      else { await api('POST', '/api/ig/follows', { username }); toast(`Following @${username}. Their latest post is in your next delivery.`); }
+      following = !following; b.textContent = following ? 'Following' : 'Follow'; b.classList.toggle('primary', !following);
+      after?.(following);
+    } catch (e) { toast(e.message); } finally { b.disabled = false; }
+  };
+  return b;
+}
+
+async function IgProfilePage(username) {
+  const page = h('div', {}, topbar(`@${username}`, { back: '/following' }));
+  const body = h('div', { class: 'page' });
+  page.append(body);
+  let d;
+  try { d = await api('GET', `/api/ig/u/${encodeURIComponent(username)}`); }
+  catch { try { const l = await api('GET', `/api/ig/lookup?username=${encodeURIComponent(username)}`); d = { account: l.account, following: l.following, posts: l.recent }; } catch (e) { put(body, h('p', { class: 'muted' }, e.message)); return page; } }
+  const a = d.account;
+  put(body, h('div', { class: 'profile-head' }, igAvatar(a, 76), h('div', { style: { flex: 1, minWidth: 0 } },
+    h('h1', {}, a.name), h('div', { class: 'muted small' }, `@${a.username} · on Instagram`), a.bio ? h('p', {}, a.bio) : null)),
+    h('div', { class: 'row', style: { marginBottom: '6px' } }, igFollowButton(a.username, d.following)),
+    h('p', { class: 'hint' }, 'A public Instagram account. Their new photos come with your hourly deliveries. You don’t need an Instagram account for this.'));
+  page.append(h('div', { class: 'feed' }, d.posts.map((m) => igCard({ ...m, account: a }))));
+  if (!d.posts.length) put(body, h('p', { class: 'muted center' }, 'No photos yet. Videos and Reels aren’t shown on Finite.'));
+  return page;
+}
+
 // ---------- the feed ----------
 
 /** Your circle across the top of Home. A ring means something new in this delivery. Your circle only: no suggestions, ever. */
@@ -399,6 +453,9 @@ function deliveryItems(f, list) {
         h('p', { class: 'muted' }, 'A real message beats a post.'),
         h('a', { class: 'btn', href: 'sms:&body=' + encodeURIComponent('Happy birthday! 🎂') }, `Text ${it.user.displayName}`));
       el.dataset.ref = it.ref;
+    } else if (it.kind === 'ig') {
+      el = igCard(it.ig, { label: it.label });
+      el.dataset.ref = it.ig.id;
     } else if (it.kind === 'memory') {
       el = h('div', {}, h('div', { class: 'specialcard', style: { marginBottom: '0' } }, h('h2', {}, `${it.yearsAgo} year${it.yearsAgo > 1 ? 's' : ''} ago today`), h('p', { class: 'muted' }, 'One memory a day. Just this one.')), postCard(it.post));
       el.dataset.ref = it.ref;
@@ -424,6 +481,8 @@ async function HomePage() {
   page.append(list);
   if (me.toConfirm) list.append(h('a', { class: 'notice', href: '#/circle' }, `${me.toConfirm} ${me.toConfirm === 1 ? 'person is' : 'people are'} waiting for you to confirm they’re in your circle →`));
   list.append(circleRow(friends, f.items, me));
+  const todayEl = TodayCard(t, { compact: true });
+  if (todayEl) list.append(h('div', { class: 'today-slot' }, todayEl));
 
   if (f.state === 'bedtime') {
     list.append(endCard('Finite is resting.', `Back at ${timeFmt(f.until)}. Sleep well. Your circle is still here if you need them.`, f));
@@ -449,8 +508,6 @@ async function HomePage() {
     h('p', { class: 'muted' }, f.testMode ? 'Test mode: deliveries are off, so posts show up right away.' : `When you leave, the next delivery comes at ${f.nextDelivery ? timeFmt(f.nextDelivery) : 'the top of the hour'}. Your circle is always open.`),
     f.testMode ? null : done));
   const below = h('div', { class: 'page home' });
-  const todayEl = TodayCard(t);
-  if (todayEl) put(below, todayEl);
   if (ins?.ideas?.[0]) {
     const i = ins.ideas[0];
     put(below, h('section', { class: 'card home-card' }, h('div', { class: 'tiny' }, 'Instead of scrolling'),
@@ -769,7 +826,7 @@ async function ComposePage(params) {
   const me = state.me = await api('GET', '/api/me');
   const circles = await api('GET', '/api/circles');
   const album = albumId ? circles.albums.find((a) => String(a.id) === albumId) || circles.mine.find((c) => String(c.id) === albumId && c.albumTitle) : null;
-  const page = h('div', {}, topbar(insteadItem ? 'Show what you did' : album ? `Add to ${album.albumTitle}` : 'New post', { back: insteadItem ? '/instead' : album ? `/album/${albumId}` : '/' }));
+  const page = h('div', {}, topbar(insteadItem ? 'Show what you did' : album ? `Add to ${album.albumTitle}` : 'New post', insteadItem || album ? { back: insteadItem ? '/instead' : `/album/${albumId}` } : {}));
   const body = h('div', { class: 'page', style: { paddingTop: '12px' } });
   page.append(body);
 
@@ -811,8 +868,8 @@ async function ComposePage(params) {
 
   const empty = h('div', { class: 'center', style: { padding: '48px 0' } },
     h('h1', {}, insteadItem ? insteadItem.text : album ? 'Add to the album' : 'Today’s post'),
-    h('p', { class: 'muted' }, insteadItem ? 'Show friends what you did instead of scrolling. It arrives with the next delivery and doesn’t use your daily post.' :
-      album ? 'Additions arrive with the next delivery and don’t count as your daily post.' : 'One a day, up to 10 photos. It arrives with your friends’ next delivery.'),
+    h('p', { class: 'muted' }, insteadItem ? 'Show your circle what you did instead of scrolling. It arrives with the next delivery and doesn’t use your daily post.' :
+      album ? 'Additions arrive with the next delivery and don’t count as your daily post.' : 'One a day, up to 10 photos. It arrives with the next delivery for your followers and your circle.'),
     h('button', { class: 'btn primary', onclick: () => fileInput.click() }, 'Choose photos'));
   const editor = h('div', { class: 'hidden' });
 
@@ -944,7 +1001,6 @@ async function ProfilePage(username, self) {
       h('a', { class: 'btn primary', href: '#/circle' }, 'Your circle'),
       h('a', { class: 'btn', href: '#/following' }, 'Following'),
       h('a', { class: 'btn', href: '#/import' }, 'Import photos')));
-    put(body, await macCard());
   } else if (rel === 'circle') {
     put(body, h('p', { class: 'muted small' }, 'Your circle is open any time: all their posts, and you can comment.'));
   } else {
@@ -969,22 +1025,6 @@ async function invite() {
     if (navigator.share) await navigator.share({ title: 'Finite', text, url: r.url }).catch(() => {});
     else { await navigator.clipboard?.writeText(r.url); toast('Personal invite copied. It works once, for 24 hours, and you’ll confirm it’s them.'); }
   } catch (e) { toast(e.message); }
-}
-
-async function macCard() {
-  const m = await api('GET', '/api/mac').catch(() => null);
-  if (!m?.linked) return h('a', { class: 'card row', href: '#/mac', style: { textDecoration: 'none', marginBottom: '18px' } },
-    h('div', { style: { flex: 1 } }, h('div', { class: 'tiny' }, 'Longform for Mac'), h('div', {}, 'Block other feeds on your Mac and see your attention come back here.')), h('span', { class: 'muted' }, '→'));
-  const days = [...m.days].reverse();
-  const max = Math.max(1, ...days.map((d) => d.intervalSec || 0));
-  const latest = m.devices[0];
-  const stale = latest?.lastSeen && Date.now() - latest.lastSeen > 24 * 3600_000;
-  const last = days.at(-1);
-  return h('div', { class: 'card', style: { marginBottom: '18px' } },
-    h('div', { class: 'tiny' }, 'Reach interval · only you see this'),
-    h('div', { class: 'serif', style: { fontSize: '1.5rem' } }, last?.intervalSec ? `every ${Math.round(last.intervalSec / 60)} min` : last ? `${last.reaches} reach${last.reaches === 1 ? '' : 'es'} today` : 'No data yet'),
-    h('div', { class: 'bars', style: { margin: '10px 0' }, 'aria-label': 'Minutes between reaches, last 14 days' }, days.map((d) => h('i', { class: d.intervalSec ? '' : 'empty', style: { height: `${Math.max(4, ((d.intervalSec || 0) / max) * 100)}%` }, title: `${d.date}: ${d.reaches} reaches` }))),
-    stale ? h('p', { class: 'small', style: { color: 'var(--accent)' } }, `Your Mac blocker last checked in ${when(latest.lastSeen)}.`) : h('p', { class: 'small muted' }, 'Longer bars mean your mind went longer between reaches.'));
 }
 
 async function PostPage(id) {
@@ -1051,14 +1091,14 @@ async function SettingsPage() {
     h('h2', {}, 'People'),
     h('ul', { class: 'list' },
       go2('#/circle', 'Your circle', `${me.circleSize} of ${me.circleMax} · people you actually know`, me.toConfirm ? `${me.toConfirm} to confirm` : null),
-      go2('#/following', 'Following & followers', me.followMode === 'open' ? 'Follow anyone · anyone can follow you' : 'You approve your followers', me.followRequests ? `${me.followRequests} request${me.followRequests === 1 ? '' : 's'}` : null),
+      go2(me.followRequests ? '#/followers' : '#/following', 'Following & followers', me.followMode === 'open' ? 'Follow anyone · anyone can follow you' : 'You approve your followers', me.followRequests ? `${me.followRequests} request${me.followRequests === 1 ? '' : 's'}` : null),
       go2('#/search', 'Find people', 'Search by name or username')),
     h('h2', {}, 'Blocking Instagram'),
     h('ul', { class: 'list' }, go2('#/blocking', 'Block Instagram on your phone and Mac', 'Finite works best when the endless feeds are off'),
       go2('#/setup/1', 'Run setup again', 'Find people, your circle, blocking, your apps')),
     h('h2', { style: { marginTop: '28px' } }, 'Profile'),
     h('div', { class: 'field' }, h('label', {}, 'Name'), name), h('div', { class: 'field' }, h('label', {}, 'Bio'), bio),
-    h('div', { class: 'field' }, h('label', {}, 'Birthday'), h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, month, day), h('div', { class: 'hint' }, 'Optional. Friends get a nudge to text you. No year, no wall posts.')),
+    h('div', { class: 'field' }, h('label', {}, 'Birthday'), h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, month, day), h('div', { class: 'hint' }, 'Optional. Your circle gets a nudge to text you. No year, no wall posts.')),
     h('button', { class: 'btn', onclick: async () => {
       try { await api('PATCH', '/api/me', { displayName: name.value, bio: bio.value, birthday: month.value && day.value ? `${month.value}-${day.value}` : null }); toast('Saved'); state.me = null; }
       catch (e) { toast(e.message); }
@@ -1070,7 +1110,7 @@ async function SettingsPage() {
   const bedEnd = h('input', { type: 'time', value: minToTime(s.bedtime?.end ?? 360) });
   const outMin = h('input', { type: 'number', min: 0, max: 120, value: s.outsideMinutes });
   put(body, h('h2', {}, 'Rhythm'),
-    h('p', { class: 'muted small' }, 'Stricter changes apply right away. Looser ones start tomorrow, the same rule as Longform.'),
+    h('p', { class: 'muted small' }, 'Stricter changes apply right away. Looser ones start tomorrow, so nothing loosens mid-scroll.'),
     h('div', { class: 'card stack' },
       h('label', {}, 'Deliveries'), h('div', { class: 'hint' }, 'New posts from people you follow arrive every hour, on the hour. Open Finite and read as long as you like; once you leave, the next delivery comes at the top of the hour. Your circle is always open.')),
     h('div', { class: 'card stack', style: { marginTop: '12px' } },
@@ -1101,7 +1141,6 @@ async function SettingsPage() {
     link('#/import', 'Bring your photos', 'Import from Instagram or Facebook'),
     link('#/today', 'Today card', 'Weather, calendars, to-dos, headlines and your links'),
     link('#/apps', 'Your apps', 'The maps, music, books and other apps ideas should open'),
-    link('#/mac', 'Link your Mac', 'Pair Longform, the blocker'),
     link('#/instead', 'Instead', 'Ideas, your own list, plans with your circle'),
     link('#/about', 'About Finite', 'What’s left out, and why')));
 
@@ -1129,61 +1168,106 @@ async function deleteAccount() {
 const personRow = (f, ...actions) => h('li', {}, avatar(f, 40),
   h('a', { href: `#/u/${encodeURIComponent(f.username)}`, style: { flex: 1, minWidth: 0, textDecoration: 'none' } }, h('div', {}, f.displayName), h('div', { class: 'hint' }, '@', f.username)), ...actions);
 
-/** Your circle: people you actually know. Added in person with a code that changes every 30 seconds, or a personal invite you confirm. */
-async function CirclePage() {
-  const [friends, reqs, me] = await Promise.all([api('GET', '/api/friends'), api('GET', '/api/circle/requests'), api('GET', '/api/me')]);
-  const page = h('div', {}, topbar('Your circle', { back: '/settings' }));
-  const body = h('div', { class: 'page' });
+/** Your people, one screen: Circle · Followers · Following, as tabs across the top. Counts stay private (only your circle's, out of 150). */
+async function PeoplePage(tab) {
+  const [friends, reqs, f, me, igf] = await Promise.all([api('GET', '/api/friends'), api('GET', '/api/circle/requests'), api('GET', '/api/follows'), api('GET', '/api/me'), api('GET', '/api/ig/follows').catch(() => ({ following: [] }))]);
+  state.me = me;
+  const page = h('div', { class: 'people' }, topbar(me.user.username, { back: '/settings' }));
+  const tabs = [['circle', 'Circle', reqs.toConfirm.length], ['followers', 'Followers', f.requests.length], ['following', 'Following', 0]];
+  page.append(h('nav', { class: 'ptabs', role: 'tablist' }, tabs.map(([id, label, badge]) => h('a', { href: `#/${id}`, role: 'tab', 'aria-selected': String(id === tab), class: id === tab ? 'on' : '' },
+    label, badge ? h('span', { class: 'seg-badge', 'aria-label': `${badge} waiting` }, badge) : null))));
+  const body = h('div', { class: 'page people-body' });
   page.append(body);
-  put(body, h('p', { class: 'muted' }, 'Your circle is for people you actually know. They’re always open to you, all their posts, and only your circle can comment. ', h('b', {}, `${me.circleSize} of ${me.circleMax}.`)));
 
-  if (reqs.toConfirm.length) {
-    put(body, h('h2', {}, 'Is this them?'), h('p', { class: 'hint', style: { marginTop: '-8px' } }, 'They joined with your personal invite. Only say yes if you know them.'),
-      h('ul', { class: 'list' }, reqs.toConfirm.map((f) => personRow(f,
-        h('button', { class: 'btn primary', onclick: async () => { try { await api('POST', `/api/circle/requests/${f.id}/confirm`); toast(`${f.displayName} is in your circle.`); render(); } catch (e) { toast(e.message); } } }, 'Yes'),
-        h('button', { class: 'btn ghost', onclick: async () => { await api('DELETE', `/api/circle/requests/${f.id}`); render(); } }, 'No')))));
+  // Search within the list, like any long list of people.
+  const list = h('ul', { class: 'plist' });
+  const filter = h('input', { type: 'search', class: 'psearch', placeholder: 'Search', 'aria-label': 'Search this list', autocomplete: 'off', autocapitalize: 'none' });
+  filter.addEventListener('input', () => {
+    const t = filter.value.trim().toLowerCase();
+    for (const li of list.children) li.hidden = !!t && !(li.dataset.k || '').includes(t);
+  });
+  const row = (x, sub, ...actions) => {
+    const li = h('li', {}, h('a', { class: 'prow', href: `#/u/${encodeURIComponent(x.username)}` }, avatar(x, 52),
+      h('div', { class: 'pwho' }, h('div', { class: 'pname' }, x.username), h('div', { class: 'psub' }, sub || x.displayName))), ...actions);
+    li.dataset.k = `${x.username} ${x.displayName}`.toLowerCase();
+    return li;
+  };
+  const small = (label, onclick, primary) => h('button', { class: `btn small${primary ? ' primary' : ''}`, onclick }, label);
+  const section = (title, items) => items.length ? [h('li', { class: 'psection' }, title), ...items] : [];
+
+  if (tab === 'circle') {
+    put(body, h('div', { class: 'circle-add' },
+      h('div', { class: 'hint' }, `${me.circleSize} of ${me.circleMax} · people you actually know. Always open to you, and only your circle can comment.`),
+      h('div', { class: 'row', style: { flexWrap: 'nowrap' } },
+        h('button', { class: 'btn primary', style: { flex: 1 }, onclick: () => codeSheet() }, 'Show my code'),
+        h('button', { class: 'btn', style: { flex: 1 }, onclick: invite }, 'Personal invite'))));
+    list.append(
+      ...section('Is this them? They used your personal invite', reqs.toConfirm.map((x) => row(x, `${x.displayName} · joined with your invite`,
+        small('Confirm', async () => { try { await api('POST', `/api/circle/requests/${x.id}/confirm`); toast(`${x.displayName} is in your circle.`); render(); } catch (e) { toast(e.message); } }, true),
+        small('Not them', async () => { await api('DELETE', `/api/circle/requests/${x.id}`); render(); })))),
+      ...section('Waiting for them to confirm', reqs.waiting.map((x) => row(x, null, small('Cancel', async () => { await api('DELETE', `/api/circle/requests/${x.id}`); render(); })))),
+      ...section(reqs.toConfirm.length || reqs.waiting.length ? 'In your circle' : '', friends.map((x) => row(x, null,
+        small('Remove', async () => { if (confirm(`Remove ${x.displayName} from your circle? You can still follow each other.`)) { await api('DELETE', `/api/friends/${x.id}`); render(); } })))));
+    if (!friends.length && !reqs.toConfirm.length) list.append(h('li', { class: 'pempty' }, 'Nobody yet. Next time you’re with someone you’d actually call, show them your code.'));
+  } else if (tab === 'followers') {
+    list.append(
+      ...section('Want to follow you', f.requests.map((x) => row(x, null,
+        small('Confirm', async () => { await api('POST', `/api/follows/requests/${x.id}/accept`); render(); }, true),
+        small('Delete', async () => { await api('DELETE', `/api/follows/requests/${x.id}`); render(); })))),
+      ...section(f.requests.length ? 'Followers' : '', f.followers.map((x) => row(x, x.relation === 'circle' ? `${x.displayName} · circle` : null,
+        small('Remove', async () => { if (confirm(`Remove ${x.displayName} as a follower? They aren’t told.`)) { await api('DELETE', `/api/followers/${x.id}`); render(); } })))));
+    if (!f.followers.length && !f.requests.length) list.append(h('li', { class: 'pempty' }, 'No followers yet. That’s fine. Finite never shows anyone how many you have.'));
+  } else {
+    list.append(
+      ...section('Requested', f.requested.map((x) => row(x, null, small('Requested', async () => { await api('DELETE', `/api/follows/${x.id}`); render(); })))),
+      ...section(f.requested.length ? 'Following' : '', f.following.map((x) => row(x, x.relation === 'circle' ? `${x.displayName} · circle` : null,
+        small('Following', async (e) => { await api('DELETE', `/api/follows/${x.id}`); e.target.textContent = 'Follow'; e.target.classList.add('primary'); e.target.onclick = async () => { await api('POST', '/api/follows', { userId: x.id }); render(); }; })))));
+    for (const a of igf.following) {
+      const li = h('li', {}, h('a', { class: 'prow', href: `#/ig/${encodeURIComponent(a.username)}` }, igAvatar(a, 52),
+        h('div', { class: 'pwho' }, h('div', { class: 'pname' }, a.username), h('div', { class: 'psub' }, `${a.name} · Instagram`))), igFollowButton(a.username, true));
+      li.dataset.k = `${a.username} ${a.name}`.toLowerCase();
+      list.append(li);
+    }
+    if (!f.following.length && !f.requested.length && !igf.following.length) list.append(h('li', { class: 'pempty' }, 'You don’t follow anyone yet. People, shops, bands: their newest posts come once an hour.'));
+    put(body, h('a', { class: 'btn block', href: '#/search', style: { marginBottom: '12px' } }, igf.enabled ? 'Find people or Instagram accounts' : 'Find people to follow'));
   }
+  put(body, filter, list);
+  return page;
+}
 
-  // In person
+/** Your in-person code, full screen. It changes every 30 seconds, so it only works with them right there. */
+function codeSheet() {
+  document.querySelector('.sheet-bg')?.remove();
+  let tick = null;
+  const close = () => { clearInterval(tick); bg.remove(); };
   const qrBox = h('div', { class: 'qr-box' });
   const timer = h('div', { class: 'hint center' });
-  let tick = null;
-  const showCode = async () => {
+  const draw = async () => {
     const c = await api('GET', '/api/circle/code');
     const { d, view } = qrPath(c.url);
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', `0 0 ${view} ${view}`); svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', 'Your circle code');
-    svg.setAttribute('shape-rendering', 'crispEdges');
-    const bgr = document.createElementNS('http://www.w3.org/2000/svg', 'rect'); bgr.setAttribute('width', view); bgr.setAttribute('height', view); bgr.setAttribute('fill', '#fff');
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path'); path.setAttribute('d', d); path.setAttribute('fill', '#000');
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${view} ${view}`); svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', 'Your circle code'); svg.setAttribute('shape-rendering', 'crispEdges');
+    const bgr = document.createElementNS(NS, 'rect'); bgr.setAttribute('width', view); bgr.setAttribute('height', view); bgr.setAttribute('fill', '#fff');
+    const path = document.createElementNS(NS, 'path'); path.setAttribute('d', d); path.setAttribute('fill', '#000');
     svg.append(bgr, path);
     qrBox.replaceChildren(svg);
     clearInterval(tick);
     tick = setInterval(() => {
       const left = Math.max(0, Math.ceil((c.expiresAt - Date.now()) / 1000));
-      timer.textContent = `Changes in ${left}s, so it only works with them right here.`;
-      if (left <= 0) showCode();
+      timer.textContent = `Changes in ${left}s`;
+      if (left <= 0) draw();
     }, 500);
   };
-  onLeave(() => clearInterval(tick));
-  const showBtn = h('button', { class: 'btn primary block', onclick: () => { showBtn.remove(); showCode(); } }, 'Show my code');
-  put(body, h('h2', {}, 'Add someone who’s here with you'),
-    h('div', { class: 'card stack center' }, h('p', { class: 'muted small', style: { margin: 0 } }, 'They point their phone camera at your code. If they’re new, they make an account and land in your circle.'),
-      qrBox, timer, showBtn, scanButton()));
-
-  // Not together
-  put(body, h('h2', {}, 'Not together right now?'),
-    h('div', { class: 'card stack' }, h('p', { class: 'muted small', style: { margin: 0 } }, 'Send a personal invite. It works once, for 24 hours, and when they join you’ll be asked “Is this them?” before they’re in your circle.'),
-      h('button', { class: 'btn', onclick: invite }, 'Send a personal invite')));
-
-  if (reqs.waiting.length) put(body, h('h2', {}, 'Waiting for them to confirm'), h('ul', { class: 'list' }, reqs.waiting.map((f) => personRow(f,
-    h('button', { class: 'btn ghost subtle', onclick: async () => { await api('DELETE', `/api/circle/requests/${f.id}`); render(); } }, 'Cancel')))));
-
-  put(body, h('h2', {}, 'In your circle'),
-    friends.length ? h('ul', { class: 'list' }, friends.map((f) => personRow(f,
-      h('button', { class: 'btn ghost subtle', 'aria-label': `Remove ${f.displayName}`, onclick: async () => { if (confirm(`Remove ${f.displayName} from your circle? You can still follow each other.`)) { await api('DELETE', `/api/friends/${f.id}`); render(); } } }, 'Remove')))) :
-      h('p', { class: 'muted' }, 'Nobody yet. Next time you’re with someone you’d actually call, show them your code.'));
-  return page;
+  const bg = h('div', { class: 'sheet-bg', onclick: (e) => { if (e.target === bg) close(); } },
+    h('div', { class: 'sheet center', role: 'dialog', 'aria-label': 'Your circle code' },
+      h('h2', { style: { margin: '4px 0 0' } }, 'Add someone who’s here with you'),
+      h('p', { class: 'muted small', style: { margin: 0 } }, 'They point their phone camera at this. If they’re new, they sign up and land in your circle.'),
+      qrBox, timer, scanButton(),
+      h('button', { class: 'btn ghost block', onclick: close }, 'Done')));
+  document.body.append(bg);
+  onLeave(close);
+  draw();
 }
 
 /** Scan someone's circle code inside Finite, where the camera is available; otherwise the phone camera opens the link. */
@@ -1233,23 +1317,45 @@ async function ScanPage(token) {
   return page;
 }
 
-/** Find people on Finite by name or username. Only what you typed for: never suggestions. */
+/** Find people on Finite by name, or a public Instagram account by its exact username. Only what you typed for: never suggestions. */
 async function SearchPage() {
-  const page = h('div', {}, topbar('Find people', { back: '/' }));
+  const page = h('div', {}, topbar('Search', { back: '/' }));
   const body = h('div', { class: 'page' });
   page.append(body);
-  const q = h('input', { type: 'search', placeholder: 'Name or username', autocapitalize: 'none', autocomplete: 'off', 'aria-label': 'Search people' });
-  const results = h('ul', { class: 'list' });
-  const hint = h('p', { class: 'muted small' }, 'Search for someone you know. Finite never suggests people or shows who’s popular.');
-  let timer;
+  const igOn = (await api('GET', '/api/ig/follows').catch(() => ({}))).enabled;
+  const q = h('input', { type: 'search', class: 'psearch', placeholder: igOn ? 'Name, username or @instagram' : 'Name or username', autocapitalize: 'none', autocomplete: 'off', 'aria-label': 'Search people' });
+  const results = h('ul', { class: 'plist' });
+  const igBox = h('div', { class: 'ig-box' });
+  const hint = h('p', { class: 'hint' }, igOn ? 'Find people on Finite, or follow a public Instagram account (a shop, a band, a creator) by its exact username. No Instagram login needed.' : 'Search for someone you know. Finite never suggests people or shows who’s popular.');
+  let timer, last = '';
   const run = async () => {
     const term = q.value.trim();
-    if (term.length < 2) { results.replaceChildren(); return; }
-    const r = await api('GET', `/api/search?q=${encodeURIComponent(term)}`).catch((e) => ({ results: [], error: e.message }));
-    results.replaceChildren(...(r.results.length ? r.results.map((x) => personRow(x, relButton(x))) : [h('li', { class: 'hint' }, r.error || 'No one by that name. They might have hidden themselves from search; try their exact username.')]));
+    last = term;
+    if (term.length < 2) { results.replaceChildren(); igBox.replaceChildren(); hint.hidden = false; return; }
+    hint.hidden = true;
+    const r = await api('GET', `/api/search?q=${encodeURIComponent(term.replace(/^@/, ''))}`).catch((e) => ({ results: [], error: e.message }));
+    if (term !== last) return;
+    results.replaceChildren(...(r.results.length ? [h('li', { class: 'psection' }, 'On Finite'), ...r.results.map((x) => h('li', {},
+      h('a', { class: 'prow', href: `#/u/${encodeURIComponent(x.username)}` }, avatar(x, 48), h('div', { class: 'pwho' }, h('div', { class: 'pname' }, x.username), h('div', { class: 'psub' }, x.displayName))), relButton(x)))]
+      : [h('li', { class: 'pempty' }, r.error || 'No one on Finite by that name.')]));
+    igBox.replaceChildren();
+    if (igOn && /^@?[\w.]{1,30}$/.test(term)) {
+      const name = term.replace(/^@/, '').toLowerCase();
+      igBox.append(h('button', { class: 'ig-look', onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        try {
+          const l = await api('GET', `/api/ig/lookup?username=${encodeURIComponent(name)}`);
+          const a = l.account;
+          igBox.replaceChildren(h('div', { class: 'psection' }, 'On Instagram'), h('div', { class: 'ig-result' },
+            h('a', { class: 'prow', href: `#/ig/${encodeURIComponent(a.username)}` }, igAvatar(a, 48), h('div', { class: 'pwho' }, h('div', { class: 'pname' }, a.username), h('div', { class: 'psub' }, a.name))),
+            igFollowButton(a.username, l.following)),
+            l.recent.length ? h('div', { class: 'ig-thumbs' }, l.recent.slice(0, 3).map((m) => h('img', { src: m.photos[0].url, alt: '', loading: 'lazy' }))) : null);
+        } catch (x) { igBox.replaceChildren(h('p', { class: 'hint' }, x.message)); }
+      } }, h('span', { class: 'ig-at' }, '@'), h('span', {}, 'Look up ', h('b', {}, `@${name}`), ' on Instagram')));
+    }
   };
   q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 250); });
-  put(body, q, hint, results);
+  put(body, q, hint, results, igBox);
   setTimeout(() => q.focus(), 50);
   return page;
 }
@@ -1261,26 +1367,6 @@ function relButton(x) {
   return h('button', { class: 'btn primary', onclick: async (e) => {
     try { const r = await api('POST', '/api/follows', { userId: x.id }); e.target.replaceWith(h('span', { class: 'pill' }, r.relation === 'requested' ? 'Requested' : 'Following')); } catch (err) { toast(err.message); }
   } }, 'Follow');
-}
-
-async function FollowingPage() {
-  const d = await api('GET', '/api/follows');
-  const page = h('div', {}, topbar('Following & followers', { back: '/settings' }));
-  const body = h('div', { class: 'page' });
-  page.append(body);
-  if (d.requests.length) put(body, h('h2', {}, 'Want to follow you'), h('ul', { class: 'list' }, d.requests.map((x) => personRow(x,
-    h('button', { class: 'btn primary', onclick: async () => { await api('POST', `/api/follows/requests/${x.id}/accept`); render(); } }, 'Approve'),
-    h('button', { class: 'btn ghost', onclick: async () => { await api('DELETE', `/api/follows/requests/${x.id}`); render(); } }, 'Decline')))));
-  put(body, h('a', { class: 'btn block', href: '#/search', style: { margin: '4px 0 6px' } }, 'Find people to follow'),
-    h('h2', {}, 'Following'),
-    d.following.length ? h('ul', { class: 'list' }, d.following.map((x) => personRow(x, h('button', { class: 'btn ghost subtle', onclick: async () => { await api('DELETE', `/api/follows/${x.id}`); render(); } }, 'Unfollow')))) :
-      h('p', { class: 'muted' }, 'You don’t follow anyone yet. Their newest posts come once an hour.'),
-    d.requested.length ? h('div', {}, h('h3', {}, 'Waiting for approval'), h('ul', { class: 'list' }, d.requested.map((x) => personRow(x, h('button', { class: 'btn ghost subtle', onclick: async () => { await api('DELETE', `/api/follows/${x.id}`); render(); } }, 'Cancel'))))) : null,
-    h('h2', {}, 'Followers'),
-    d.followers.length ? h('ul', { class: 'list' }, d.followers.map((x) => personRow(x, h('button', { class: 'btn ghost subtle', onclick: async () => { if (confirm(`Remove ${x.displayName} as a follower? They aren’t told.`)) { await api('DELETE', `/api/followers/${x.id}`); render(); } } }, 'Remove')))) :
-      h('p', { class: 'muted' }, 'No followers yet. That’s fine.'),
-    h('p', { class: 'hint' }, 'Nobody sees how many followers you have. Not even you, beyond this list.'));
-  return page;
 }
 
 /** First run: people, circle, Instagram, blocking, apps. Every step can be skipped. */
@@ -1329,8 +1415,8 @@ function blockingSteps() {
         h('li', {}, 'Optional: Screen Time Passcode, and give it to a friend, so turning it back on takes a conversation.'))),
     h('details', { class: 'how' }, h('summary', {}, 'Android: Digital Wellbeing'),
       h('ol', { class: 'muted small' }, h('li', {}, 'Settings → Digital Wellbeing → Dashboard → Instagram → App timer → 1 minute.'), h('li', {}, 'Or Focus mode with Instagram selected, on a schedule that never ends.'))),
-    h('details', { class: 'how' }, h('summary', {}, 'Mac: Longform'),
-      h('p', { class: 'muted small' }, 'Longform blocks Instagram and other feeds in every browser on your Mac. ', h('a', { href: '#/mac' }, 'Link Longform'), '.')),
+    h('details', { class: 'how' }, h('summary', {}, 'Mac: Screen Time'),
+      h('ol', { class: 'muted small' }, h('li', {}, 'System Settings → Screen Time → Content & Privacy → Store, Web & Games → Access to Web Content → Limit Adult Websites.'), h('li', {}, 'Choose Customize, then add instagram.com under Restricted.'))),
     h('p', { class: 'hint' }, 'The Finite iPhone app will do this for you with one tap, using Apple’s Screen Time.'));
 }
 
@@ -1375,7 +1461,7 @@ async function InsteadPage(params) {
   const shuffle = Number(params.get('shuffle')) || 0;
   const d = await api('GET', `/api/instead${shuffle ? `?shuffle=${shuffle}` : ''}`);
   const st = d.stats;
-  const page = h('div', {}, topbar('Instead'));
+  const page = h('div', {}, topbar('Instead', { back: '/' }));
   const body = h('div', { class: 'page' });
   page.append(body);
   const did = async (payload, el) => {
@@ -1391,10 +1477,7 @@ async function InsteadPage(params) {
     } catch (e) { toast(e.message); }
   };
 
-  const todayEl = TodayCard(d.today, { compact: true });
-  if (todayEl) put(body, todayEl);
-
-  // Today, in numbers
+  // Today, in numbers (the Today card itself lives on Home)
   const max = Math.max(1, ...st.week.map((w) => Math.max(w.done, w.reaches || 0)));
   put(body, h('section', { class: 'card statcard' },
     h('div', { class: 'stats' },
@@ -1408,18 +1491,18 @@ async function InsteadPage(params) {
           st.macLinked ? h('i', { class: 'reach', style: { height: `${((w.reaches || 0) / max) * 100}%` } }) : null),
         h('span', {}, dayLetter(w.day))))),
     h('div', { class: 'legend hint' }, h('span', {}, h('i', { class: 'done' }), 'done instead'),
-      st.macLinked ? h('span', {}, h('i', { class: 'reach' }), 'reaches for a feed') : h('a', { href: '#/mac' }, 'Link Longform to see your reaches here')),
+      st.macLinked ? h('span', {}, h('i', { class: 'reach' }), 'reaches for a feed') : null),
     h('div', { class: 'hint', style: { marginTop: '6px' } }, `This week: ${st.totals.done} ${st.totals.done === 1 ? 'thing' : 'things'}, ${dur(st.totals.minutes)}${st.totals.reaches !== null ? `, ${st.totals.reaches} reaches` : ''}. Since you started: ${st.allTime.n}.`)));
 
   // What friends are doing instead
-  put(body, h('h2', {}, 'What friends are doing instead'),
+  put(body, h('h2', {}, 'What your circle is doing instead'),
     d.friends.length ? h('ul', { class: 'list activity' }, d.friends.map((x) => h('li', {},
       avatar(x.user, 36),
       h('div', { style: { flex: 1 } },
         h('div', {}, h('b', {}, x.user.displayName), ' ', x.text.charAt(0).toLowerCase() + x.text.slice(1)),
         h('div', { class: 'hint' }, KIND_NAMES[x.kind] || x.kind, x.minutes ? ` · ${dur(x.minutes)}` : '', ' · ', when(x.at), x.hasPhoto ? ' · photo arrives with the next delivery' : '')),
       h('button', { class: 'btn ghost', 'aria-label': `Do this too: ${x.text}`, onclick: () => did({ text: x.text, kind: x.kind, minutes: x.minutes }) }, 'Me too')))) :
-      h('p', { class: 'muted' }, 'When friends tick off something they did instead of scrolling, it shows up here.'));
+      h('p', { class: 'muted' }, 'When people in your circle tick off something they did instead of scrolling, it shows up here.'));
 
   // Right now
   put(body, h('h2', {}, 'Right now, you could…'),
@@ -1483,7 +1566,7 @@ async function InsteadPage(params) {
   const pad = (n) => String(n).padStart(2, '0');
   const pwhen = h('input', { type: 'datetime-local', id: 'planwhen', value: `${soon.getFullYear()}-${pad(soon.getMonth() + 1)}-${pad(soon.getDate())}T${pad(soon.getHours())}:00` });
   const perr = h('div', { class: 'error' });
-  put(body, h('h2', {}, 'Plans with friends'),
+  put(body, h('h2', {}, 'Plans with your circle'),
     d.plans.length ? h('ul', { class: 'list plans' }, d.plans.map((p) => h('li', {},
       avatar(p.author, 36),
       h('div', { style: { flex: 1 } },
@@ -1495,14 +1578,14 @@ async function InsteadPage(params) {
       h('p', { class: 'muted' }, 'No plans yet. The best thing to do instead is usually with someone.'),
     h('form', { class: 'card stack', style: { marginTop: '12px' }, onsubmit: async (e) => {
       e.preventDefault(); perr.textContent = '';
-      try { await api('POST', '/api/plans', { text: ptext.value, place: pplace.value, startsAt: new Date(pwhen.value).toISOString() }); toast('Your friends will see it here.'); render(); }
+      try { await api('POST', '/api/plans', { text: ptext.value, place: pplace.value, startsAt: new Date(pwhen.value).toISOString() }); toast('Your circle will see it here.'); render(); }
       catch (x) { perr.textContent = x.message; }
-    } }, h('label', { for: 'plantext' }, 'Make a plan'), ptext, pplace, pwhen, perr, h('button', { class: 'btn primary', type: 'submit' }, 'Share with friends')));
+    } }, h('label', { for: 'plantext' }, 'Make a plan'), ptext, pplace, pwhen, perr, h('button', { class: 'btn primary', type: 'submit' }, 'Share with your circle')));
   const share = h('input', { type: 'checkbox', id: 'shareinstead', checked: d.share, onchange: async (e) => {
     await api('PUT', '/api/instead/share', { share: e.target.checked });
-    toast(e.target.checked ? 'Friends can see what you do instead.' : 'What you do instead is now just for you.');
+    toast(e.target.checked ? 'Your circle can see what you do instead.' : 'What you do instead is now just for you.');
   } });
-  put(body, h('div', { class: 'row', style: { marginTop: '24px' } }, share, h('label', { for: 'shareinstead', style: { margin: 0, fontWeight: 400 } }, 'Friends can see what I do instead')),
+  put(body, h('div', { class: 'row', style: { marginTop: '24px' } }, share, h('label', { for: 'shareinstead', style: { margin: 0, fontWeight: 400 } }, 'My circle can see what I do instead')),
     h('section', { class: 'endcard', style: { minHeight: 'auto', padding: '48px 0 24px' } }, h('div', {},
       h('div', { class: 'ring', 'aria-hidden': 'true' }), h('h1', {}, 'That’s everything.'), h('p', { class: 'muted' }, 'Pick one and put the phone down.'))));
   return page;
@@ -1537,7 +1620,7 @@ async function CircleEditPage(id) {
     friends.length ? h('ul', { class: 'list' }, friends.map((f) => {
       const cb = h('input', { type: 'checkbox', checked: chosen.has(f.id), id: `f${f.id}`, onchange: (e) => e.target.checked ? chosen.add(f.id) : chosen.delete(f.id) });
       return h('li', {}, cb, avatar(f, 32), h('label', { for: `f${f.id}`, style: { margin: 0, fontWeight: 400, flex: 1 } }, f.displayName));
-    })) : h('p', { class: 'muted' }, 'Invite friends first.'),
+    })) : h('p', { class: 'muted' }, 'Add people to your circle first.'),
     h('div', { class: 'card stack', style: { marginTop: '16px' } }, h('div', { class: 'row' }, albumOn, h('label', { for: 'albumon', style: { margin: 0 } }, 'Shared album')),
       h('div', { class: 'hint' }, 'Everyone in the circle can add photos. Additions arrive with deliveries and don’t count as anyone’s daily post.'), album),
     err,
@@ -1560,33 +1643,7 @@ async function AlbumPage(id) {
     h('div', { class: 'grid' }, a.items.map((p) => h('a', { href: `#/p/${p.id}`, class: p.seen ? '' : 'unseen' }, h('img', { src: p.cover, alt: `Photo by ${p.by}`, loading: 'lazy' }))))));
 }
 
-// ---------- Mac (Longform) & phone sharing ----------
-
-async function MacPage() {
-  const [devices, mac] = await Promise.all([api('GET', '/api/devices'), api('GET', '/api/mac')]);
-  const codeBox = h('div');
-  return h('div', {}, topbar('Link your Mac', { back: '/settings' }), h('div', { class: 'page' },
-    h('h1', {}, 'Longform + Finite'),
-    h('p', {}, 'Longform blocks the endless feeds on your Mac. Linked to Finite, every time you reach for one, it points you here instead, where the feed ends.'),
-    h('p', { class: 'muted small' }, 'Finite receives only daily totals: reach count, Reach Interval, the most-reached site, and whether the blocker is healthy. Only you see them. No email or password goes into Longform.'),
-    h('button', { class: 'btn primary', style: { margin: '10px 0' }, onclick: async () => {
-      const r = await api('POST', '/api/device/pair-code');
-      const left = h('div', { class: 'hint center' });
-      const tick = () => { const s = Math.max(0, Math.round((Date.parse(r.expiresAt) - Date.now()) / 1000)); left.textContent = s ? `Expires in ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : 'Expired. Get a new code.'; };
-      tick(); const t = setInterval(tick, 1000); onLeave(() => clearInterval(t));
-      codeBox.replaceChildren(h('div', { class: 'card stack' },
-        h('div', { class: 'tiny' }, 'In Longform → Finite, enter'),
-        h('div', {}, h('label', {}, 'Address'), h('div', { class: 'code', style: { fontSize: '1rem', letterSpacing: 0 } }, location.host)),
-        h('div', {}, h('label', {}, 'Code'), h('div', { class: 'code' }, r.code)), left));
-    } }, 'Get a pairing code'),
-    codeBox,
-    h('h2', {}, 'Linked devices'),
-    devices.length ? h('ul', { class: 'list' }, devices.map((d) => h('li', {},
-      h('div', { style: { flex: 1 } }, h('div', {}, d.name, ' ', h('span', { class: 'pill' }, d.kind === 'mac' ? 'Longform' : 'Share shortcut')),
-        h('div', { class: 'hint' }, d.lastSeen ? `Last seen ${when(d.lastSeen)}` : 'Not used yet', d.health ? ` · ${d.health.blocked} blocked · ${d.health.hostsOK ? 'healthy' : 'needs attention'}` : '')),
-      h('button', { class: 'btn ghost danger', onclick: async () => { await api('DELETE', `/api/devices/${d.id}`); render(); } }, 'Unlink')))) : h('p', { class: 'muted' }, 'Nothing linked yet.'),
-    mac.linked ? null : h('p', { class: 'muted small', style: { marginTop: '18px' } }, 'Don’t have Longform? It’s a free Mac app; ask whoever runs this Finite.')));
-}
+// ---------- phone sharing ----------
 
 function SharePage() {
   const out = h('div');
@@ -1703,7 +1760,7 @@ function ImportPage() {
   const file = h('input', { type: 'file', accept: '.zip,application/zip', class: 'hidden' });
   put(body, h('h1', {}, 'Bring your photos'),
     h('p', {}, 'Your years of photos can come with you. Import posts from Instagram or Facebook to your profile and Memories.'),
-    h('p', { class: 'muted small' }, 'Imported posts never go into friends’ feeds, so importing can’t flood anyone. The ZIP is read here on your device; only the photos you choose are uploaded, re-encoded without location data. Videos are skipped (Finite is photos only).'),
+    h('p', { class: 'muted small' }, 'Imported posts never go into anyone’s feed, so importing can’t flood anyone. The ZIP is read here on your device; only the photos you choose are uploaded, re-encoded without location data. Videos are skipped (Finite is photos only).'),
     h('div', { class: 'card stack', style: { margin: '16px 0' } },
       h('div', { class: 'tiny' }, 'Get your file'),
       h('div', { class: 'small' }, h('b', {}, 'Instagram: '), 'Accounts Center → Your information and permissions → Download your information → choose Posts, format JSON.'),
@@ -1789,18 +1846,18 @@ function AboutPage() {
   const li = (a, b) => h('li', {}, h('div', {}, h('b', {}, a), h('div', { class: 'hint' }, b)));
   return h('div', {}, topbar('About', { back: '/settings' }), h('div', { class: 'page' },
     h('h1', {}, 'Finite is designed to end.'),
-    h('p', {}, 'See what your friends did, then put the phone down. Every feature was chosen with that question in mind, and so was every missing one.'),
+    h('p', {}, 'See what the people you care about did, then put the phone down. Every feature was chosen with that question in mind, and so was every missing one.'),
     h('h2', {}, 'Left out on purpose'),
     h('ul', { class: 'list' },
-      li('No comments or DMs', 'Comment threads turn photos into performances. Text your friends; it’s better.'),
-      li('No like counts or follower counts', 'Only you see who liked your post. Nothing to compare.'),
-      li('No algorithm, explore page or ads', 'Your friends, in the order they posted, then it ends.'),
+      li('No public comments or DMs', 'Only your circle can comment, quietly, with no counts. For anything more, text them; it’s better.'),
+      li('No like counts or follower counts', 'Only you see who liked your post, and nobody sees how many followers anyone has. Nothing to compare.'),
+      li('No algorithm, explore page or ads', 'Everyone you follow, in the order they posted, then it ends.'),
       li('No video, Reels or Stories', 'Autoplay and countdowns are the hook. Photos only.'),
-      li('No push notifications', 'Hourly deliveries are the only rhythm. Between them, Finite shows a quote and a Leave button.'),
-      li('No hashtags or suggested friends', 'Finite doesn’t grow by pulling strangers in.'),
+      li('No push notifications', 'Hourly deliveries are the only rhythm. Read one as long as you like; once you leave, Finite shows a quote and a Leave button until the next.'),
+      li('No hashtags or suggested people', 'You find people by searching for them. Your circle is added only in person or by an invite you confirm.'),
       li('No streaks', 'Missing a day should feel like nothing, because it is.')),
     h('h2', {}, 'Privacy'),
-    h('p', { class: 'muted' }, 'No email, no tracking, no ads. Photos are re-encoded on your device, which removes location data, and only your friends (or the circle you chose) can load them.')));
+    h('p', { class: 'muted' }, 'No email, no tracking, no ads. Photos are re-encoded on your device, which removes location data, and only the people you shared them with can load them. Instagram pictures come through Finite’s server, so your phone never talks to Meta.')));
 }
 
 // ---------- boot ----------

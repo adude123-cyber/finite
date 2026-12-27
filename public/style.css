@@ -331,3 +331,42 @@ a.chip { text-decoration: none; display: inline-flex; align-items: center; }
 details.how { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; background: var(--card); }
 details.how summary { cursor: pointer; font-weight: 600; }
 details.how ol { padding-left: 18px; margin: 10px 0 4px; display: grid; gap: 6px; }
+
+/* People: Circle · Followers · Following, as tabs across the top */
+.ptabs { display: flex; border-bottom: 1px solid var(--line); background: var(--paper); position: sticky; top: 0; z-index: 5; }
+.ptabs a { flex: 1; text-align: center; padding: 12px 4px 11px; color: var(--muted); text-decoration: none; font-weight: 600; font-size: .95rem; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.ptabs a.on { color: var(--ink); border-bottom-color: var(--ink); }
+.seg-badge { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 6px; border-radius: 9px; background: var(--accent); color: #fff; font-size: .72rem; line-height: 18px; vertical-align: 1px; }
+.people-body { padding-top: 12px; }
+.psearch { width: 100%; margin-bottom: 8px; border-radius: 10px; background: color-mix(in srgb, var(--ink) 6%, var(--bg)); border: none; padding: 10px 12px; }
+.plist { list-style: none; margin: 0; padding: 0; }
+.plist li { display: flex; align-items: center; gap: 8px; padding: 7px 0; }
+.plist li[hidden] { display: none; }
+.prow { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; text-decoration: none; color: var(--ink); }
+.pwho { min-width: 0; }
+.pname { font-weight: 600; font-size: .95rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.psub { color: var(--muted); font-size: .88rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.psection { display: block !important; font-weight: 600; padding: 14px 0 4px !important; }
+.psection:empty { display: none !important; }
+.pempty { display: block !important; color: var(--muted); padding: 24px 0 !important; text-align: center; }
+.btn.small { padding: 7px 14px; font-size: .88rem; border-radius: 9px; }
+.circle-add { display: grid; gap: 10px; margin-bottom: 14px; }
+.today-slot { padding: 12px 14px 2px; }
+.today-slot .card { margin: 0; }
+
+/* Instagram accounts you follow */
+.ig-post .caption { padding-bottom: 14px; }
+.ig-post .carousel + .dots, .ig-post .dots { margin-top: 8px; }
+.ig-box { margin-top: 10px; }
+.ig-look { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 0; background: none; border: 0; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.ig-look:disabled { opacity: .5; }
+.ig-at { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; border: 1px solid var(--line); font-weight: 600; font-size: 1.2rem; color: var(--muted); flex: none; }
+.ig-result { display: flex; align-items: center; gap: 8px; padding: 7px 0; }
+.ig-thumbs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; margin-top: 6px; border-radius: 10px; overflow: hidden; }
+.ig-thumbs img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; }
+
+/* Lighter list controls */
+input.psearch { background: color-mix(in srgb, var(--ink) 6%, var(--paper)); border: 1px solid transparent; border-radius: 10px; padding: 9px 12px; }
+input.psearch:focus { border-color: var(--line); }
+.plist .btn.small, .ig-result .btn.small, .row .btn.small { background: color-mix(in srgb, var(--ink) 7%, var(--paper)); border-color: transparent; color: var(--ink); font-weight: 600; }
+.plist .btn.small.primary, .ig-result .btn.small.primary, .row .btn.small.primary { background: var(--ink); color: var(--paper); }

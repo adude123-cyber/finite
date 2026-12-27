@@ -119,3 +119,13 @@ Pick up to 10 photos, crop (4:5, 1:1 or original; drag to position, pinch or sli
 ## Test mode: no deliveries
 
 Set `FINITE_NO_DELIVERIES=1` and friends' posts (and Outside items) show up the moment they're posted instead of on the hour, and Home stays open when you're caught up instead of showing the quote page. Home shows a small “Test mode” label. In the Codespace: `scripts/codespace-up.sh test` turns it on and `scripts/codespace-up.sh normal` turns it off.
+
+### Following public Instagram accounts
+
+People can follow a public Instagram Creator or Business account (a shop, a band, a creator) from Finite's search without linking their own Instagram. Finite does the lookups with one Instagram professional account that belongs to whoever runs the server, through Meta's Business Discovery API:
+
+- `FINITE_IG_TOKEN`: an access token for that account (Instagram API with Facebook Login).
+- `FINITE_IG_USER_ID`: that account's Instagram user ID.
+- `FINITE_IG_GRAPH` (optional): the Graph API base, default `https://graph.facebook.com/v23.0`.
+
+Limits: only public Creator and Business accounts, found by exact username; photos only (videos and Reels are skipped); accounts are refreshed every 30 minutes. Pictures are fetched by the server and cached in `DATA_DIR/igcache`, so people's phones never contact Meta. Without these variables, search covers people on Finite only.

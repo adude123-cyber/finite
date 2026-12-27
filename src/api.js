@@ -8,6 +8,7 @@ import * as F from './feeds.js';
 import * as I from './ideas.js';
 import * as T from './today.js';
 import * as Apps from './apps.js';
+import { createInstagram, normalizeUsername, IgError } from './instagram.js';
 
 const DAY = 86400_000;
 const SESSION_DAYS = 90;
@@ -49,8 +50,10 @@ export function inspectJpeg(buf) {
 // ---------- app ----------
 
 export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch = false, openSignup = false, downloadURL = null, log = console.log,
-  weatherBase = 'https://api.open-meteo.com', geoBase = 'https://geocoding-api.open-meteo.com', instantDelivery = false } = {}) {
+  weatherBase = 'https://api.open-meteo.com', geoBase = 'https://geocoding-api.open-meteo.com', instantDelivery = false, instagram = {} } = {}) {
   const db = open(dataDir);
+  const ig = createInstagram({ db, config: instagram, ms: () => now().getTime() });
+  const igCache = path.join(dataDir, 'igcache');
   // Test mode: no deliveries. Friends' posts and Outside items show as soon as they exist.
   const RD = instantDelivery ? { lastDelivery: (n) => new Date(n.getTime() + 1), nextDelivery: () => null } : R;
   const photoDir = path.join(dataDir, 'photos');
@@ -235,7 +238,23 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     // Newest first: everyone you follow and your circle, in the order they posted. No ranking.
     const seen = new Set();
     for (const p of newFollowLatest(u, ld)) { seen.add(p.id); items.push({ kind: 'post', post: postDTO(p, u.id), label: 'New to you' }); }
-    for (const p of unseenDelivered(u, s)) if (!seen.has(p.id)) items.push({ kind: 'post', post: postDTO(p, u.id) });
+    const stream = unseenDelivered(u, s).filter((p) => !seen.has(p.id)).map((p) => ({ at: p.created_at, item: { kind: 'post', post: postDTO(p, u.id) } }));
+    // Public Instagram accounts you follow, in the same delivery and the same order: by time, nothing ranked.
+    const cut = instantDelivery ? ms() + 1 : ld;
+    const igNew = q(`SELECT m.* FROM ig_follows f JOIN ig_media m ON m.username = f.username
+      WHERE f.user_id = $me AND f.created_at >= $since AND m.posted_at < $cut
+        AND m.posted_at = (SELECT MAX(m2.posted_at) FROM ig_media m2 WHERE m2.username = f.username AND m2.posted_at < $cut)
+        AND NOT EXISTS (SELECT 1 FROM ig_seen s WHERE s.user_id = $me AND s.media_id = m.id)`).all({ me: u.id, since: ms() - R.FEED_WINDOW_MS, cut });
+    const igSeenNow = new Set();
+    for (const m of igNew) { igSeenNow.add(m.id); items.push({ kind: 'ig', ig: { ...ig.mediaDTO(m), account: ig.account(m.username) }, label: 'New to you' }); }
+    for (const m of q(`SELECT m.* FROM ig_follows f JOIN ig_media m ON m.username = f.username
+      WHERE f.user_id = $me AND m.posted_at < $cut AND m.posted_at >= $since AND m.posted_at >= f.created_at
+        AND NOT EXISTS (SELECT 1 FROM ig_seen s WHERE s.user_id = $me AND s.media_id = m.id)
+      ORDER BY m.posted_at DESC LIMIT 200`).all({ me: u.id, cut, since: ms() - R.FEED_WINDOW_MS })) {
+      if (!igSeenNow.has(m.id)) stream.push({ at: m.posted_at, item: { kind: 'ig', ig: { ...ig.mediaDTO(m), account: ig.account(m.username) } } });
+    }
+    stream.sort((a, b) => b.at - a.at);
+    for (const x of stream) items.push(x.item);
 
     // Sunday evening: up to 9 posts from your circle this week that you missed.
     const loc = R.local(n, u.tz);
@@ -978,6 +997,10 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
 
   route('POST', '/api/cards/seen', async ({ req, u }) => {
     const b = await json(req);
+    if (b.kind === 'ig') {
+      q('INSERT OR IGNORE INTO ig_seen VALUES (?, ?, ?)').run(u.id, String(b.ref).slice(0, 60), ms());
+      return { ok: true };
+    }
     if (!['birthday', 'memory'].includes(b.kind)) throw bad('Unknown card.');
     q('INSERT OR IGNORE INTO cards_seen VALUES (?, ?, ?, ?)').run(u.id, b.kind, String(b.ref).slice(0, 40), today(u));
     return { ok: true };
@@ -1129,6 +1152,41 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
   });
 
   // ---------- following: anyone on Finite, by search; no suggestions ----------
+
+  // ---------- public Instagram accounts (no Instagram login for the follower) ----------
+
+  const igName = (raw) => { const n = normalizeUsername(raw); if (!n) throw bad('That isn’t an Instagram username.'); return n; };
+  const igCall = async (fn) => { try { return await fn(); } catch (e) { if (e instanceof IgError) throw new HttpError(e.status, e.message); throw e; } };
+  const igFollowing = (uid) => new Set(q('SELECT username FROM ig_follows WHERE user_id = ?').all(uid).map((r) => r.username));
+
+  route('GET', '/api/ig/lookup', async ({ u, url }) => {
+    const name = igName(url.searchParams.get('username'));
+    const account = await igCall(() => ig.lookup(name));
+    return { account, recent: ig.recent(name, 6), following: igFollowing(u.id).has(name) };
+  });
+  route('GET', '/api/ig/follows', ({ u }) => ({
+    enabled: ig.enabled,
+    following: q('SELECT username, created_at FROM ig_follows WHERE user_id = ? ORDER BY created_at DESC').all(u.id)
+      .map((r) => ig.account(r.username) || { username: r.username, name: r.username, picture: null }),
+  }));
+  route('POST', '/api/ig/follows', async ({ req, u }) => {
+    const name = igName((await json(req)).username);
+    if (!limiter.allow(`igfollow:${u.id}`, 60, DAY)) throw new HttpError(429, 'That’s a lot of new follows for one day.');
+    if (q('SELECT COUNT(*) AS n FROM ig_follows WHERE user_id = ?').get(u.id).n >= 500) throw bad('You follow 500 Instagram accounts already.');
+    const account = await igCall(() => ig.lookup(name));
+    q('INSERT OR IGNORE INTO ig_follows VALUES (?, ?, ?)').run(u.id, name, ms());
+    return { account, following: true };
+  });
+  route('DELETE', '/api/ig/follows/:username', ({ u, params }) => {
+    q('DELETE FROM ig_follows WHERE user_id = ? AND username = ?').run(u.id, igName(decodeURIComponent(params.username)));
+    return { following: false };
+  });
+  route('GET', '/api/ig/u/:username', ({ u, params }) => {
+    const name = igName(decodeURIComponent(params.username));
+    const account = ig.account(name);
+    if (!account) throw new HttpError(404, 'Not found.');
+    return { account, following: igFollowing(u.id).has(name), posts: ig.recent(name, 12) };
+  });
 
   route('GET', '/api/search', ({ u, url }) => {
     if (!limiter.allow(`search:${u.id}`, 120, 3600_000)) throw new HttpError(429, 'Lots of searching. Try again in a bit.');
@@ -1662,6 +1720,27 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     fs.createReadStream(path.join(publicDir, 'icons', 'icon-512.png')).pipe(res);
   }
 
+  /** Instagram pictures, fetched by the server so your browser never talks to Meta. Cached on disk for a week. */
+  async function serveIgImage(req, res, kind, a, b) {
+    const u = sessionUser(req);
+    const src = u ? ig.imageSource(kind, decodeURIComponent(a), b) : null;
+    if (!src) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
+    fs.mkdirSync(igCache, { recursive: true });
+    const file = path.join(igCache, crypto.createHash('sha256').update(src.split('?')[0]).digest('hex').slice(0, 32));
+    const send = (buf) => { res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400' }); res.end(buf); };
+    if (fs.existsSync(file)) return send(fs.readFileSync(file));
+    try {
+      const r = await fetch(src, { signal: AbortSignal.timeout(10_000) });
+      if (!r.ok || !/^image\//.test(r.headers.get('content-type') || '')) throw new Error('bad image');
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (buf.length > 12 * 1024 * 1024) throw new Error('too big');
+      fs.writeFileSync(file, buf);
+      return send(buf);
+    } catch {
+      res.writeHead(502, { 'Content-Type': 'text/plain' }); return res.end('Image unavailable');
+    }
+  }
+
   function servePhoto(req, res, id, u) {
     const ph = q('SELECT * FROM photos WHERE id = ?').get(id);
     let ok = false;
@@ -1708,6 +1787,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'Method not allowed');
       let m;
       if ((m = p.match(/^\/photos\/([\w-]+)$/))) return servePhoto(req, res, m[1], sessionUser(req));
+      if ((m = p.match(/^\/igimg\/(a|m)\/([^/]+)(?:\/(\d+))?$/))) return serveIgImage(req, res, m[1], m[2], m[3]);
       if ((m = p.match(/^\/i\/([A-Za-z0-9]+)$/))) return serveInvite(req, res, m[1]);
       // In-person circle codes: the phone camera opens this link; the app takes it from there.
       if ((m = p.match(/^\/c\/([\w.-]+)$/))) { res.writeHead(302, { Location: `/#/c/${m[1]}` }); return res.end(); }
@@ -1740,5 +1820,5 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     q('DELETE FROM pair_codes WHERE expires_at < ?').run(ms() - DAY);
   }
 
-  return { handle, db, fetchAllSources, cleanup, close: () => db.close() };
+  return { handle, db, fetchAllSources, syncInstagram: () => ig.syncAll(), cleanup, close: () => db.close() };
 }

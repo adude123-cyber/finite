@@ -308,6 +308,23 @@ export function open(dataDir) {
       resolved_at INTEGER
     );
     CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+    -- Public Instagram accounts followed from Finite (no Instagram login for the follower).
+    CREATE TABLE IF NOT EXISTS ig_accounts (
+      username TEXT PRIMARY KEY, ig_id TEXT, name TEXT, bio TEXT, picture_url TEXT, fetched_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS ig_media (
+      id TEXT PRIMARY KEY, username TEXT NOT NULL, caption TEXT, photos TEXT NOT NULL, permalink TEXT,
+      posted_at INTEGER NOT NULL, fetched_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS ig_media_user ON ig_media(username, posted_at);
+    CREATE TABLE IF NOT EXISTS ig_follows (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, username TEXT NOT NULL, created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, username)
+    );
+    CREATE TABLE IF NOT EXISTS ig_seen (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, media_id TEXT NOT NULL, created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, media_id)
+    );
     CREATE TABLE IF NOT EXISTS friend_requests (
       from_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       to_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
