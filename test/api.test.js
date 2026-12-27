@@ -52,6 +52,11 @@ function jpegWithExif(w = 1200, h = 1500) {
   return Buffer.concat([Buffer.from([0xff, 0xd8]), jfif, app1, sof, sos]);
 }
 
+/** The inviter says "yes, that's them" to everyone waiting on a personal invite. */
+async function confirmAll(c) {
+  for (const x of (await c.get('/api/circle/requests')).body.toConfirm) assert.equal((await c.post(`/api/circle/requests/${x.id}/confirm`)).status, 200);
+}
+
 async function upload(c) {
   const r = await c.post('/api/uploads', jpegWithExif(), { 'content-type': 'image/jpeg' });
   assert.equal(r.status, 200, JSON.stringify(r.body));
@@ -75,6 +80,7 @@ test('accounts: first user needs no invite; others need one; no email anywhere',
 
   const inv = (await ari.post('/api/invites')).body;
   assert.match(inv.url, /\/i\/[A-Z0-9]{8}$/);
+  assert.equal(inv.expiresInHours, 24, 'personal invites last a day');
   const info = (await stranger.get(`/api/invite/${inv.code}`)).body;
   assert.equal(info.inviter.displayName, 'Ari');
   assert.equal((await maya.post('/api/signup', { invite: inv.code, username: 'maya', password: 'another long pw', displayName: 'Maya', tz })).status, 200);
@@ -82,6 +88,10 @@ test('accounts: first user needs no invite; others need one; no email anywhere',
 
   const inv2 = (await ari.post('/api/invites')).body;
   assert.equal((await sam.post('/api/signup', { invite: inv2.code, username: 'sam', password: 'yet another pw', displayName: 'Sam', tz })).status, 200);
+  assert.deepEqual((await ari.get('/api/friends')).body, [], 'a personal invite waits for the inviter’s yes');
+  assert.deepEqual((await ari.get('/api/circle/requests')).body.toConfirm.map((x) => x.username).sort(), ['maya', 'sam']);
+  assert.deepEqual((await sam.get('/api/circle/requests')).body.waiting.map((x) => x.username), ['ari']);
+  await confirmAll(ari);
   const friends = (await ari.get('/api/friends')).body.map((f) => f.username).sort();
   assert.deepEqual(friends, ['maya', 'sam']);
   assert.deepEqual((await maya.get('/api/friends')).body.map((f) => f.username), ['ari'], 'friendship is with the inviter only');
@@ -139,31 +149,26 @@ test('likes are private: only the poster sees who, nobody sees a count', async (
   assert.equal(JSON.stringify(own).match(/count/i), null);
 });
 
-test('views count once and the daily limit is enforced on the server', async () => {
+test('views count once; no daily limit, settings still follow the ratchet', async () => {
   assert.equal((await ari.post('/api/views', { postId: ids.mayaPost })).body.counted, true);
   assert.equal((await ari.post('/api/views', { postId: ids.mayaPost })).body.counted, false, 'idempotent');
   const f = (await ari.get('/api/feed')).body;
   assert.equal(f.state, 'caughtup');
-  assert.equal(f.used, 1);
+  assert.equal('limit' in f, false, 'no daily view limit: deliveries are finite on their own');
 
   // Tightening is instant; loosening waits until tomorrow.
-  assert.equal((await ari.post('/api/settings', { key: 'dailyLimit', value: 1 })).body.applied, 'now');
-  const loosen = (await ari.post('/api/settings', { key: 'dailyLimit', value: 50 })).body;
+  assert.equal((await ari.post('/api/settings', { key: 'outsideMinutes', value: 5 })).body.applied, 'now');
+  const loosen = (await ari.post('/api/settings', { key: 'outsideMinutes', value: 30 })).body;
   assert.equal(loosen.applied, 'tomorrow');
   assert.equal(loosen.from, '2026-12-16');
-  assert.equal((await ari.get('/api/me')).body.settings.dailyLimit, 1);
 
   const sp = await sam.post('/api/posts', { caption: 'Soup', photos: [{ uploadId: await upload(sam) }] });
   ids.samPost = sp.body.id;
   at('2026-12-16T13:00:00Z'); // next day, 08:00 delivery
-  assert.equal((await ari.get('/api/me')).body.settings.dailyLimit, 50, 'pending change applied on its day');
-  await ari.post('/api/settings', { key: 'dailyLimit', value: 1 });
+  assert.equal((await ari.get('/api/me')).body.settings.outsideMinutes, 30, 'pending change applied on its day');
   assert.equal((await ari.post('/api/views', { postId: ids.samPost })).body.counted, true);
-  const older = await ari.get(`/api/posts/${ids.mayaPost}`); // already seen: free
-  assert.equal(older.status, 200);
-  const f2 = (await ari.get('/api/feed')).body;
-  assert.equal(f2.state, 'limit');
-  await ari.post('/api/settings', { key: 'dailyLimit', value: 40 }); // pending till tomorrow
+  assert.equal((await ari.get(`/api/posts/${ids.mayaPost}`)).status, 200);
+  await ari.post('/api/settings', { key: 'outsideMinutes', value: 15 });
 });
 
 test('circles: a Family-only post is invisible to friends outside it', async () => {

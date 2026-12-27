@@ -31,8 +31,9 @@ test('no-deliveries test mode: a friend’s post is in the feed straight away', 
     const tz = 'America/New_York';
     assert.equal((await a('POST', '/api/signup', { username: 'ari', password: 'long enough pass', tz })).status, 200);
     assert.equal((await b('POST', '/api/signup', { username: 'bo', password: 'long enough pass', tz })).status, 200);
-    await a('POST', '/api/friends/request', { username: 'bo' });
-    assert.equal((await b('POST', '/api/friends/request', { username: 'ari' })).body.status, 'friends');
+    const code = (await a('GET', '/api/circle/code')).body;
+    const hold = (await b('POST', '/api/circle/hold', { token: code.token })).body;
+    assert.equal((await b('POST', '/api/circle/join', { hold: hold.hold })).status, 200);
     assert.ok((await a('GET', '/api/friends')).body.some((f) => f.username === 'bo'), 'friends');
     const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
       0xff, 0xc0, 0x00, 0x0b, 0x08, 0x05, 0xdc, 0x04, 0xb0, 0x01, 0x01, 0x11, 0x00, 0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, 0x12, 0xff, 0xd9])]);

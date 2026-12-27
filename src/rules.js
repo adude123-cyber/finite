@@ -161,3 +161,15 @@ export function fmtMinutes(min) {
   const h = Math.floor(min / 60), m = min % 60;
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
+
+// ---------- delivery sessions ----------
+// Open Finite after a delivery and you can scroll as long as you like. Leave (hidden for more than
+// the grace period, or "I'm done") and the delivery is spent until the next one. Circles stay open.
+export const SESSION_GRACE_MS = 2 * 60_000;
+
+/** 'new' (no session for this delivery yet), 'open', or 'ended'. `row` is a feed_sessions row. */
+export function sessionState(row, nowMs) {
+  if (!row) return 'new';
+  if (row.ended_at != null) return 'ended';
+  return nowMs - row.last_seen_at > SESSION_GRACE_MS ? 'ended' : 'open';
+}

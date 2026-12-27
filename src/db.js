@@ -253,6 +253,61 @@ export function open(dataDir) {
       user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       share INTEGER NOT NULL DEFAULT 1
     );
+    -- Following: one-way, anyone on Finite. Circle (friendships) stays mutual and invite-only.
+    CREATE TABLE IF NOT EXISTS follows (
+      follower_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      followee_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      status TEXT NOT NULL DEFAULT 'active',   -- 'active' | 'pending' (waiting for approval)
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (follower_id, followee_id)
+    );
+    CREATE INDEX IF NOT EXISTS follows_followee ON follows (followee_id, status);
+    -- Someone joined through your personal invite; they're in your circle once you say yes.
+    CREATE TABLE IF NOT EXISTS circle_requests (
+      inviter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      joiner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (inviter_id, joiner_id)
+    );
+    -- A scanned in-person code, held for 15 minutes so a new person can sign up first.
+    CREATE TABLE IF NOT EXISTS circle_holds (
+      code TEXT PRIMARY KEY,
+      inviter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS comments (
+      id INTEGER PRIMARY KEY,
+      post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      text TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS comments_post ON comments (post_id, created_at);
+    -- One session per delivery: open the app, scroll as long as you like, leave, wait for the next one.
+    CREATE TABLE IF NOT EXISTS feed_sessions (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      delivery_at INTEGER NOT NULL,
+      started_at INTEGER NOT NULL,
+      last_seen_at INTEGER NOT NULL,
+      ended_at INTEGER,
+      PRIMARY KEY (user_id, delivery_at)
+    );
+    CREATE TABLE IF NOT EXISTS blocks (
+      blocker_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      blocked_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (blocker_id, blocked_id)
+    );
+    CREATE TABLE IF NOT EXISTS reports (
+      id INTEGER PRIMARY KEY,
+      reporter_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      kind TEXT NOT NULL,          -- 'post' | 'comment' | 'user'
+      ref INTEGER NOT NULL,
+      reason TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      resolved_at INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS friend_requests (
       from_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       to_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -263,6 +318,13 @@ export function open(dataDir) {
   // Additive migrations for databases made by earlier versions.
   const cols = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
   if (!cols('posts').includes('instead_text')) db.exec('ALTER TABLE posts ADD COLUMN instead_text TEXT');
+  if (!cols('users').includes('follow_mode')) db.exec("ALTER TABLE users ADD COLUMN follow_mode TEXT NOT NULL DEFAULT 'approve'");
+  if (!cols('users').includes('searchable')) db.exec('ALTER TABLE users ADD COLUMN searchable INTEGER NOT NULL DEFAULT 1');
+  if (!cols('posts').includes('audience')) {
+    // Posts made before following existed were for friends only: they stay circle-only.
+    db.exec("ALTER TABLE posts ADD COLUMN audience TEXT NOT NULL DEFAULT 'circle'");
+  }
+  if (!cols('invites').includes('confirm')) db.exec('ALTER TABLE invites ADD COLUMN confirm INTEGER NOT NULL DEFAULT 1');
   if (!cols('instead_done').includes('post_id')) db.exec('ALTER TABLE instead_done ADD COLUMN post_id INTEGER REFERENCES posts(id) ON DELETE SET NULL');
   // One calendar link became up to three.
   db.exec(`INSERT OR IGNORE INTO today_calendars (user_id, idx, url) SELECT user_id, 0, ics_url FROM today_prefs WHERE ics_url IS NOT NULL;

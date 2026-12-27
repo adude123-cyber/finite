@@ -39,19 +39,22 @@ function client() {
 const a = client(), b = client(), c = client();
 const signup = (cl, username) => cl.post('/api/signup', { username, password: 'long enough pass', displayName: username, tz });
 
-test('open sign-up: no invite needed, then friends by request', async () => {
+test('open sign-up: no invite needed, then circles in person', async () => {
   assert.equal((await a.get('/api/state')).body.openSignup, true);
   for (const [cl, n] of [[a, 'ana'], [b, 'ben'], [c, 'cy']]) assert.equal((await signup(cl, n)).status, 200);
   assert.equal((await signup(client(), 'x1') && await client().post('/api/signup', { username: 'x2', password: 'long enough pass', invite: 'NOPE', tz })).status, 400, 'a bad invite is an error, not silently ignored');
-  assert.equal((await a.post('/api/friends/request', { username: '@BEN' })).body.status, 'requested');
-  const reqs = (await b.get('/api/friends/requests')).body;
-  assert.equal(reqs.incoming[0].username, 'ana');
-  assert.equal((await b.post(`/api/friends/requests/${reqs.incoming[0].id}/accept`)).status, 200);
+  // Circles are made in person: one shows a code, the other scans it.
+  const meet = async (shows, scans) => {
+    const code = (await shows.get('/api/circle/code')).body;
+    const hold = await scans.post('/api/circle/hold', { token: code.token });
+    assert.equal(hold.status, 200, JSON.stringify(hold.body));
+    assert.equal((await scans.post('/api/circle/join', { hold: hold.body.hold })).status, 200);
+  };
+  await meet(a, b);
   assert.deepEqual((await a.get('/api/friends')).body.map((f) => f.username), ['ben']);
-  // Mutual requests become a friendship at once.
-  await c.post('/api/friends/request', { username: 'ana' });
-  assert.equal((await a.post('/api/friends/request', { username: 'cy' })).body.status, 'friends');
-  assert.equal((await a.post('/api/friends/request', { username: 'nobody' })).status, 400);
+  await meet(c, a);
+  assert.deepEqual((await a.get('/api/friends')).body.map((f) => f.username).sort(), ['ben', 'cy']);
+  assert.equal((await a.post('/api/friends/request', { username: 'cy' })).status, 404, 'no adding to your circle by username');
 });
 
 test('instead: three ideas from different kinds, stable, shuffle limited', async () => {

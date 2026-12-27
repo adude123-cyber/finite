@@ -76,25 +76,51 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
   }
 
   const userById = (id) => q('SELECT * FROM users WHERE id = ?').get(id);
-  const isFriend = (a, b) => a === b || !!q('SELECT 1 FROM friendships WHERE user_id = ? AND friend_id = ?').get(a, b);
+  const isFriend = (a, b) => a === b || !!q('SELECT 1 FROM friendships WHERE user_id = ? AND friend_id = ?').get(a, b); // same circle
+  const blockedEither = (a, b) => a !== b && !!q('SELECT 1 FROM blocks WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)').get(a, b, b, a);
+  const followsActive = (a, b) => !!q("SELECT 1 FROM follows WHERE follower_id = ? AND followee_id = ? AND status = 'active'").get(a, b);
+  const CIRCLE_MAX = 150; // about as many relationships as people can really keep up
+  const circleSize = (uid) => q('SELECT COUNT(*) AS n FROM friendships WHERE user_id = ?').get(uid).n;
+  /** How `viewer` is connected to `other`. */
+  function relation(viewer, other) {
+    if (viewer === other) return 'self';
+    if (isFriend(viewer, other)) return 'circle';
+    const f = q('SELECT status FROM follows WHERE follower_id = ? AND followee_id = ?').get(viewer, other);
+    return f ? (f.status === 'active' ? 'following' : 'requested') : 'none';
+  }
+  // A per-server secret for signing in-person circle codes.
+  const secret = (() => {
+    const r = q("SELECT v FROM kv WHERE k = 'secret'").get();
+    if (r) return r.v;
+    const v = crypto.randomBytes(32).toString('hex');
+    q("INSERT INTO kv (k, v) VALUES ('secret', ?)").run(v);
+    return v;
+  })();
   const inCircle = (circleId, uid) => !!q('SELECT 1 FROM circles c WHERE c.id = ? AND (c.owner_id = ? OR EXISTS (SELECT 1 FROM circle_members m WHERE m.circle_id = c.id AND m.user_id = ?))').get(circleId, uid, uid);
 
   function canSee(uid, p) {
     if (!p) return false;
     if (p.user_id === uid) return true;
+    if (blockedEither(uid, p.user_id)) return false;
     if (p.album_circle_id) return inCircle(p.album_circle_id, uid);
-    if (!isFriend(uid, p.user_id)) return false;
-    if (p.circle_id) return !!q('SELECT 1 FROM circle_members WHERE circle_id = ? AND user_id = ?').get(p.circle_id, uid);
-    return true;
+    if (isFriend(uid, p.user_id)) {
+      if (p.circle_id) return !!q('SELECT 1 FROM circle_members WHERE circle_id = ? AND user_id = ?').get(p.circle_id, uid);
+      return true;
+    }
+    return !p.circle_id && p.audience === 'followers' && followsActive(uid, p.user_id);
   }
+  /** Comments belong to the circle: the poster and people in the poster's circle. */
+  const canComment = (uid, p) => canSee(uid, p) && !p.album_circle_id && (p.user_id === uid || isFriend(uid, p.user_id));
 
-  const VISIBLE_SQL = `(
+  const VISIBLE_SQL = `(NOT EXISTS (SELECT 1 FROM blocks bl WHERE (bl.blocker_id = $me AND bl.blocked_id = p.user_id) OR (bl.blocker_id = p.user_id AND bl.blocked_id = $me)) AND (
     (p.album_circle_id IS NULL AND EXISTS (SELECT 1 FROM friendships f WHERE f.user_id = $me AND f.friend_id = p.user_id)
       AND (p.circle_id IS NULL OR EXISTS (SELECT 1 FROM circle_members cm WHERE cm.circle_id = p.circle_id AND cm.user_id = $me)))
+    OR (p.album_circle_id IS NULL AND p.circle_id IS NULL AND p.audience = 'followers'
+      AND EXISTS (SELECT 1 FROM follows fo WHERE fo.follower_id = $me AND fo.followee_id = p.user_id AND fo.status = 'active'))
     OR (p.album_circle_id IS NOT NULL AND (
       EXISTS (SELECT 1 FROM circle_members cm WHERE cm.circle_id = p.album_circle_id AND cm.user_id = $me)
       OR EXISTS (SELECT 1 FROM circles c WHERE c.id = p.album_circle_id AND c.owner_id = $me)))
-  )`;
+  ))`;
 
   function userDTO(u, viewerId) {
     return {
@@ -114,12 +140,16 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       likedByMe: !!q('SELECT 1 FROM likes WHERE post_id = ? AND user_id = ?').get(p.id, viewerId),
       mine: p.user_id === viewerId,
       instead: p.instead_text || null,
+      fromCircle: p.user_id !== viewerId && isFriend(viewerId, p.user_id),
+      canComment: canComment(viewerId, p),
     };
+    if (dto.canComment) dto.hasComments = !!q('SELECT 1 FROM comments c WHERE c.post_id = ? AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = ? AND b.blocked_id = c.user_id) OR (b.blocker_id = c.user_id AND b.blocked_id = ?))').get(p.id, viewerId, viewerId);
     if (p.album_circle_id) dto.album = q('SELECT album_title FROM circles WHERE id = ?').get(p.album_circle_id)?.album_title;
     if (p.user_id === viewerId) {
       // Only the poster sees who liked, never a count shown to anyone else.
       dto.likers = q('SELECT u.username, u.display_name AS displayName FROM likes l JOIN users u ON u.id = l.user_id WHERE l.post_id = ? ORDER BY l.created_at').all(p.id);
       if (p.circle_id) dto.circle = q('SELECT name FROM circles WHERE id = ?').get(p.circle_id)?.name;
+      dto.audience = p.circle_id ? 'group' : p.audience;
     }
     return dto;
   }
@@ -131,9 +161,8 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     + q("SELECT COUNT(*) AS n FROM cards_seen WHERE user_id = ? AND day = ? AND kind = 'memory'").get(u.id, today(u)).n;
   const presence = (u, area) => q('SELECT seconds FROM presence WHERE user_id = ? AND day = ? AND area = ?').get(u.id, today(u), area)?.seconds ?? 0;
 
-  function recordView(u, postId, limit) {
+  function recordView(u, postId) {
     if (q('SELECT 1 FROM views WHERE user_id = ? AND post_id = ?').get(u.id, postId)) return { counted: false };
-    if (viewsToday(u) >= limit) throw new HttpError(429, "That's today. See you tomorrow.", { state: 'limit' });
     q('INSERT INTO views (user_id, post_id, day, created_at) VALUES (?, ?, ?, ?)').run(u.id, postId, today(u), ms());
     return { counted: true };
   }
@@ -147,50 +176,81 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       WHERE p.imported = 0 AND p.user_id != $me AND p.created_at < $ld AND p.created_at >= $since
         AND NOT EXISTS (SELECT 1 FROM views v WHERE v.user_id = $me AND v.post_id = p.id)
         AND ${VISIBLE_SQL}
-      ORDER BY p.created_at ASC LIMIT $lim`).all({ me: u.id, ld, since: t - R.FEED_WINDOW_MS, lim: limit });
+      ORDER BY p.created_at DESC LIMIT $lim`).all({ me: u.id, ld, since: t - R.FEED_WINDOW_MS, lim: limit });
+  }
+
+  /** Someone you just followed: their latest post comes at the top of your next delivery, even if it's older. */
+  function newFollowLatest(u, ld) {
+    return q(`SELECT p.* FROM follows f JOIN posts p ON p.user_id = f.followee_id
+      WHERE f.follower_id = $me AND f.status = 'active' AND f.created_at >= $since
+        AND p.imported = 0 AND p.album_circle_id IS NULL AND p.circle_id IS NULL AND p.audience = 'followers' AND p.created_at < $ld
+        AND p.id = (SELECT MAX(p2.id) FROM posts p2 WHERE p2.user_id = f.followee_id AND p2.imported = 0 AND p2.album_circle_id IS NULL
+                    AND p2.circle_id IS NULL AND p2.audience = 'followers' AND p2.created_at < $ld)
+        AND NOT EXISTS (SELECT 1 FROM views v WHERE v.user_id = $me AND v.post_id = p.id)
+        AND ${VISIBLE_SQL}
+      ORDER BY f.created_at DESC LIMIT 20`).all({ me: u.id, ld, since: ms() - R.FEED_WINDOW_MS });
+  }
+
+  function sessionSummary(u, row) {
+    if (!row) return null;
+    const end = row.ended_at ?? row.last_seen_at;
+    const v = q(`SELECT COUNT(*) AS n, COUNT(DISTINCT p.user_id) AS people FROM views v JOIN posts p ON p.id = v.post_id
+      WHERE v.user_id = ? AND v.created_at >= ? AND v.created_at <= ?`).get(u.id, row.started_at, end + 1000);
+    return { posts: v.n, people: v.people, minutes: Math.max(1, Math.round((end - row.started_at) / 60_000)) };
   }
 
   function feed(u) {
     const { settings: s } = settingsOf(u);
     const n = now();
+    const t = ms();
     const nd = RD.nextDelivery(n, u.tz, s.deliveries);
+    const ld = RD.lastDelivery(n, u.tz, s.deliveries).getTime();
     const base = {
-      limit: s.dailyLimit, used: viewsToday(u), nextDelivery: nd?.toISOString(), testMode: instantDelivery || undefined,
-      lastDelivery: RD.lastDelivery(n, u.tz, s.deliveries).toISOString(),
+      nextDelivery: nd?.toISOString(), testMode: instantDelivery || undefined, lastDelivery: new Date(ld).toISOString(),
       timeToday: presence(u, 'app'), macReaches: q('SELECT reaches FROM mac_days WHERE user_id = ? AND date = ?').get(u.id, today(u))?.reaches ?? null,
     };
     if (R.isBedtime(n, u.tz, s.bedtime)) return { ...base, state: 'bedtime', until: R.bedtimeEnds(n, u.tz, s.bedtime).toISOString(), items: [] };
-    const remaining = Math.max(0, s.dailyLimit - base.used);
+
+    // One session per delivery. Test mode never locks.
+    if (!instantDelivery) {
+      const row = q('SELECT * FROM feed_sessions WHERE user_id = ? AND delivery_at = ?').get(u.id, ld);
+      const st = R.sessionState(row, t);
+      if (st === 'ended') {
+        if (row.ended_at == null) { row.ended_at = row.last_seen_at + R.SESSION_GRACE_MS; q('UPDATE feed_sessions SET ended_at = ? WHERE user_id = ? AND delivery_at = ?').run(row.ended_at, u.id, ld); }
+        return { ...base, state: 'waiting', items: [], summary: sessionSummary(u, row) };
+      }
+      if (st === 'new') q('INSERT INTO feed_sessions (user_id, delivery_at, started_at, last_seen_at) VALUES (?, ?, ?, ?)').run(u.id, ld, t, t);
+      else q('UPDATE feed_sessions SET last_seen_at = ? WHERE user_id = ? AND delivery_at = ?').run(t, u.id, ld);
+    }
+
     const items = [];
     const day = today(u);
     const md = R.local(n, u.tz).md;
-
-    // Birthdays open the delivery (free: a nudge toward a real conversation).
+    // Birthdays open the delivery: a nudge toward a real conversation.
     for (const f of q('SELECT u.* FROM friendships fr JOIN users u ON u.id = fr.friend_id WHERE fr.user_id = ? AND u.birthday = ?').all(u.id, md)) {
       if (!q("SELECT 1 FROM cards_seen WHERE user_id = ? AND kind = 'birthday' AND ref = ? AND day = ?").get(u.id, String(f.id), day)) {
         items.push({ kind: 'birthday', ref: String(f.id), user: userDTO(f, u.id) });
       }
     }
-    if (remaining === 0) return { ...base, state: 'limit', items };
+    // Newest first: everyone you follow and your circle, in the order they posted. No ranking.
+    const seen = new Set();
+    for (const p of newFollowLatest(u, ld)) { seen.add(p.id); items.push({ kind: 'post', post: postDTO(p, u.id), label: 'New to you' }); }
+    for (const p of unseenDelivered(u, s)) if (!seen.has(p.id)) items.push({ kind: 'post', post: postDTO(p, u.id) });
 
-    const posts = unseenDelivered(u, s, remaining);
-    for (const p of posts) items.push({ kind: 'post', post: postDTO(p, u.id) });
-    let left = remaining - posts.length;
-
-    // Sunday Recap: after the last delivery on Sunday, up to 9 older posts you missed.
+    // Sunday evening: up to 9 posts from your circle this week that you missed.
     const loc = R.local(n, u.tz);
-    if (left > 0 && loc.weekday === 0 && loc.minutes >= 18 * 60) {
+    if (loc.weekday === 0 && loc.minutes >= 18 * 60) {
       const recap = q(`SELECT p.* FROM posts p
         WHERE p.imported = 0 AND p.user_id != $me AND p.created_at < $from AND p.created_at >= $weekAgo
+          AND EXISTS (SELECT 1 FROM friendships f WHERE f.user_id = $me AND f.friend_id = p.user_id)
           AND NOT EXISTS (SELECT 1 FROM views v WHERE v.user_id = $me AND v.post_id = p.id)
           AND ${VISIBLE_SQL}
-        ORDER BY p.created_at DESC LIMIT $lim`).all({ me: u.id, from: ms() - R.FEED_WINDOW_MS, weekAgo: ms() - 7 * DAY, lim: Math.min(9, left) });
+        ORDER BY p.created_at DESC LIMIT 9`).all({ me: u.id, from: ms() - R.FEED_WINDOW_MS, weekAgo: ms() - 7 * DAY });
       for (const p of recap) items.push({ kind: 'recap', post: postDTO(p, u.id) });
-      left -= recap.length;
     }
 
     // One Memory at the end, at most once a day.
-    if (left > 0 && !q("SELECT 1 FROM cards_seen WHERE user_id = ? AND kind = 'memory' AND day = ?").get(u.id, day)) {
+    if (!q("SELECT 1 FROM cards_seen WHERE user_id = ? AND kind = 'memory' AND day = ?").get(u.id, day)) {
       const mine = q('SELECT * FROM posts WHERE user_id = ? AND album_circle_id IS NULL ORDER BY COALESCE(taken_at, created_at) DESC').all(u.id);
       const thisYear = loc.y;
       const mem = mine.find((p) => {
@@ -199,7 +259,20 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       });
       if (mem) items.push({ kind: 'memory', ref: String(mem.id), yearsAgo: thisYear - R.local(new Date(mem.taken_at ?? mem.created_at), u.tz).y, post: postDTO(mem, u.id) });
     }
-    return { ...base, state: items.some((i) => i.kind !== 'birthday') ? 'ok' : 'caughtup', remaining, items };
+    return { ...base, state: items.some((i) => i.kind !== 'birthday') ? 'ok' : 'caughtup', items };
+  }
+
+  /** "I'm done": spend this delivery now. */
+  function endSession(u) {
+    const { settings: s } = settingsOf(u);
+    const ld = RD.lastDelivery(now(), u.tz, s.deliveries).getTime();
+    const row = q('SELECT * FROM feed_sessions WHERE user_id = ? AND delivery_at = ?').get(u.id, ld);
+    if (!row) return null;
+    if (row.ended_at == null && !instantDelivery) {
+      row.ended_at = ms();
+      q('UPDATE feed_sessions SET ended_at = ?, last_seen_at = ? WHERE user_id = ? AND delivery_at = ?').run(row.ended_at, row.ended_at, u.id, ld);
+    }
+    return sessionSummary(u, { ...row, ended_at: row.ended_at ?? ms() });
   }
 
   // ---------- Outside ----------
@@ -211,7 +284,10 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     const base = { limitSec: s.outsideMinutes * 60, usedSec: used, nextDelivery: RD.nextDelivery(n, u.tz, s.deliveries)?.toISOString() };
     if (R.isBedtime(n, u.tz, s.bedtime)) return { ...base, state: 'bedtime' };
     if (s.outsideMinutes === 0) return { ...base, state: 'off' };
-    const friendsLeft = viewsToday(u) < s.dailyLimit ? unseenDelivered(u, s, 50).length : 0;
+    // Friends first, but only while this delivery is still open to you: once it's spent, nothing's waiting.
+    const ldNow = RD.lastDelivery(now(), u.tz, s.deliveries).getTime();
+    const spent = !instantDelivery && R.sessionState(q('SELECT * FROM feed_sessions WHERE user_id = ? AND delivery_at = ?').get(u.id, ldNow), ms()) === 'ended';
+    const friendsLeft = spent ? 0 : unseenDelivered(u, s, 50).length;
     if (friendsLeft > 0) return { ...base, state: 'friends-first', friendsLeft };
     if (used >= s.outsideMinutes * 60) return { ...base, state: 'timeup' };
     const ld = RD.lastDelivery(n, u.tz, s.deliveries).getTime();
@@ -347,44 +423,17 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
 
   // ---------- friend requests (open sign-up) ----------
 
+  /** Put two people in each other's circle. Only called from in-person codes and confirmed personal invites. */
   function befriend(a, b) {
+    if (a === b) throw bad('That’s you.');
+    if (blockedEither(a, b)) throw new HttpError(404, 'Not found.');
+    if (isFriend(a, b)) return;
+    if (circleSize(a) >= CIRCLE_MAX || circleSize(b) >= CIRCLE_MAX) throw new HttpError(409, 'That circle is full. 150 is a lot of people who know you.');
     q('INSERT OR IGNORE INTO friendships VALUES (?, ?, ?)').run(a, b, ms());
     q('INSERT OR IGNORE INTO friendships VALUES (?, ?, ?)').run(b, a, ms());
     q('DELETE FROM friend_requests WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)').run(a, b, b, a);
+    q('DELETE FROM circle_requests WHERE (inviter_id = ? AND joiner_id = ?) OR (inviter_id = ? AND joiner_id = ?)').run(a, b, b, a);
   }
-
-  route('POST', '/api/friends/request', async ({ req, u }) => {
-    if (!limiter.allow(`freq:${u.id}`, 50, DAY)) throw new HttpError(429, 'That’s a lot of requests for one day.');
-    const b = await json(req);
-    const name = str(b.username, 24, 'Username').replace(/^@/, '');
-    const other = q('SELECT * FROM users WHERE username = ? COLLATE NOCASE').get(name);
-    if (!other || other.id === u.id) throw bad('No one by that username.');
-    if (isFriend(u.id, other.id)) return { status: 'friends' };
-    if (q('SELECT 1 FROM friend_requests WHERE from_id = ? AND to_id = ?').get(other.id, u.id)) {
-      tx(db, () => befriend(u.id, other.id));
-      return { status: 'friends' };
-    }
-    q('INSERT OR IGNORE INTO friend_requests VALUES (?, ?, ?)').run(u.id, other.id, ms());
-    return { status: 'requested' };
-  });
-
-  route('GET', '/api/friends/requests', ({ u }) => ({
-    incoming: q('SELECT u.* FROM friend_requests r JOIN users u ON u.id = r.from_id WHERE r.to_id = ? ORDER BY r.created_at DESC').all(u.id).map((x) => userDTO(x, u.id)),
-    outgoing: q('SELECT u.* FROM friend_requests r JOIN users u ON u.id = r.to_id WHERE r.from_id = ? ORDER BY r.created_at DESC').all(u.id).map((x) => userDTO(x, u.id)),
-  }));
-
-  route('POST', '/api/friends/requests/:id/accept', ({ u, params }) => {
-    const from = Number(params.id);
-    if (!q('SELECT 1 FROM friend_requests WHERE from_id = ? AND to_id = ?').get(from, u.id)) throw bad('That request is gone.');
-    tx(db, () => befriend(u.id, from));
-    return { ok: true };
-  });
-
-  route('DELETE', '/api/friends/requests/:id', ({ u, params }) => {
-    const other = Number(params.id);
-    q('DELETE FROM friend_requests WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)').run(other, u.id, u.id, other);
-    return { ok: true };
-  });
 
   // ---------- Instead: things to do besides scrolling ----------
 
@@ -791,9 +840,11 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       const uid = Number(r.lastInsertRowid);
       if (inv) {
         q('UPDATE invites SET used_by = ?, used_at = ? WHERE code = ?').run(uid, ms(), inv.code);
-        q('INSERT OR IGNORE INTO friendships VALUES (?, ?, ?)').run(uid, inv.inviter_id, ms());
-        q('INSERT OR IGNORE INTO friendships VALUES (?, ?, ?)').run(inv.inviter_id, uid, ms());
+        // A personal invite asks the inviter "Is this really them?" before you're in their circle.
+        q('INSERT OR IGNORE INTO circle_requests (inviter_id, joiner_id, created_at) VALUES (?, ?, ?)').run(inv.inviter_id, uid, ms());
       }
+      const hold = b.hold ? takeHold(b.hold) : null;
+      if (hold) befriend(hold.inviter_id, uid);
       return uid;
     });
     startSession(res, req, id);
@@ -863,6 +914,9 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       settings, pending,
       today: { views: viewsToday(u), limit: settings.dailyLimit, appSec: presence(u, 'app'), outsideSec: presence(u, 'outside') },
       postedToday: !!q('SELECT 1 FROM posts WHERE user_id = ? AND local_day = ? AND imported = 0 AND album_circle_id IS NULL AND instead_text IS NULL').get(u.id, today(u)),
+      followMode: u.follow_mode, searchable: !!u.searchable, circleSize: circleSize(u.id), circleMax: CIRCLE_MAX,
+      toConfirm: q('SELECT COUNT(*) AS n FROM circle_requests WHERE inviter_id = ?').get(u.id).n,
+      followRequests: q("SELECT COUNT(*) AS n FROM follows WHERE followee_id = ? AND status = 'pending'").get(u.id).n,
       nextDelivery: RD.nextDelivery(n, u.tz, settings.deliveries)?.toISOString(),
     };
   });
@@ -879,6 +933,8 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       set.push('birthday = ?'); vals.push(v);
     }
     if ('tz' in b) { if (!R.validTz(b.tz)) throw bad('Unknown time zone.'); set.push('tz = ?'); vals.push(b.tz); }
+    if ('followMode' in b) { set.push('follow_mode = ?'); vals.push(b.followMode === 'open' ? 'open' : 'approve'); }
+    if ('searchable' in b) { set.push('searchable = ?'); vals.push(b.searchable ? 1 : 0); }
     if ('avatarUploadId' in b) {
       const ph = q('SELECT * FROM photos WHERE id = ? AND owner_id = ? AND post_id IS NULL').get(String(b.avatarUploadId), u.id);
       if (!ph) throw bad('Upload the photo again.');
@@ -910,19 +966,19 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
 
   // Feed & views
   route('GET', '/api/feed', ({ u }) => feed(u));
+  route('POST', '/api/feed/done', ({ u }) => ({ summary: endSession(u), nextDelivery: RD.nextDelivery(now(), u.tz, settingsOf(u).settings.deliveries)?.toISOString() }));
 
   route('POST', '/api/views', async ({ req, u }) => {
     const b = await json(req);
     const p = q('SELECT * FROM posts WHERE id = ?').get(Number(b.postId));
     if (!canSee(u.id, p)) throw new HttpError(404, 'Not found.');
     if (p.user_id === u.id) return { counted: false };
-    return recordView(u, p.id, settingsOf(u).settings.dailyLimit);
+    return recordView(u, p.id);
   });
 
   route('POST', '/api/cards/seen', async ({ req, u }) => {
     const b = await json(req);
     if (!['birthday', 'memory'].includes(b.kind)) throw bad('Unknown card.');
-    if (b.kind === 'memory' && viewsToday(u) >= settingsOf(u).settings.dailyLimit) throw new HttpError(429, "That's today.", { state: 'limit' });
     q('INSERT OR IGNORE INTO cards_seen VALUES (?, ?, ?, ?)').run(u.id, b.kind, String(b.ref).slice(0, 40), today(u));
     return { ok: true };
   });
@@ -937,6 +993,10 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     q(`INSERT INTO presence (user_id, day, area, seconds, last_ping) VALUES (?, ?, ?, ?, ?)
        ON CONFLICT (user_id, day, area) DO UPDATE SET seconds = seconds + ?, last_ping = ?`).run(u.id, day, area, add, t, add, t);
     const seconds = (row?.seconds ?? 0) + add;
+    if (area === 'app' && !instantDelivery) {
+      const ld = RD.lastDelivery(now(), u.tz, settingsOf(u).settings.deliveries).getTime();
+      q('UPDATE feed_sessions SET last_seen_at = ? WHERE user_id = ? AND delivery_at = ? AND ended_at IS NULL AND ? - last_seen_at <= ?').run(t, u.id, ld, t, R.SESSION_GRACE_MS);
+    }
     if (area === 'outside') {
       const limit = settingsOf(u).settings.outsideMinutes * 60;
       return { seconds, remaining: Math.max(0, limit - seconds), timeUp: seconds >= limit };
@@ -979,9 +1039,11 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
         if (!q('SELECT 1 FROM circles WHERE id = ? AND owner_id = ?').get(circleId, u.id)) throw bad('Unknown circle.');
       }
     }
+    // Who sees it: everyone who follows you plus your circle (default), or just your circle.
+    const audience = circleId || albumCircleId || b.audience === 'circle' ? 'circle' : 'followers';
     const id = tx(db, () => {
-      const r = q('INSERT INTO posts (user_id, caption, location, circle_id, album_circle_id, local_day, created_at, instead_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(u.id, caption, location, circleId, albumCircleId, today(u), ms(), insteadDone ? insteadDone.text : null);
+      const r = q('INSERT INTO posts (user_id, caption, location, circle_id, album_circle_id, local_day, created_at, instead_text, audience) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(u.id, caption, location, circleId, albumCircleId, today(u), ms(), insteadDone ? insteadDone.text : null, audience);
       const pid = Number(r.lastInsertRowid);
       attachPhotos(u, pid, b.photos);
       if (insteadDone) q('UPDATE instead_done SET post_id = ? WHERE id = ?').run(pid, insteadDone.id);
@@ -998,8 +1060,8 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     if (!Number.isFinite(takenAt) || takenAt < Date.UTC(2004, 0, 1) || takenAt > ms()) throw bad('Imported posts need their original date.');
     const caption = str(String(b.caption || '').slice(0, 280), 280, 'Caption');
     const id = tx(db, () => {
-      const r = q('INSERT INTO posts (user_id, caption, imported, taken_at, local_day, created_at) VALUES (?, ?, 1, ?, ?, ?)')
-        .run(u.id, caption, takenAt, R.today(new Date(takenAt), u.tz), ms());
+      const r = q("INSERT INTO posts (user_id, caption, imported, taken_at, local_day, created_at, audience) VALUES (?, ?, 1, ?, ?, ?, ?)")
+        .run(u.id, caption, takenAt, R.today(new Date(takenAt), u.tz), ms(), b.audience === 'circle' ? 'circle' : 'followers');
       const pid = Number(r.lastInsertRowid);
       attachPhotos(u, pid, b.photos);
       return pid;
@@ -1010,7 +1072,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
   route('GET', '/api/posts/:id', ({ u, params }) => {
     const p = q('SELECT * FROM posts WHERE id = ?').get(Number(params.id));
     if (!canSee(u.id, p)) throw new HttpError(404, 'Not found.');
-    if (p.user_id !== u.id) recordView(u, p.id, settingsOf(u).settings.dailyLimit); // profile isn't a back door
+    if (p.user_id !== u.id) recordView(u, p.id);
     return postDTO(p, u.id);
   });
 
@@ -1036,26 +1098,277 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
   // People
   route('GET', '/api/users/:username', ({ u, params }) => {
     const t = q('SELECT * FROM users WHERE username = ?').get(decodeURIComponent(params.username));
-    if (!t || !isFriend(u.id, t.id)) throw new HttpError(404, 'Not found.');
-    const posts = q(`SELECT p.* FROM posts p WHERE p.user_id = $owner AND p.album_circle_id IS NULL
-      AND ($owner = $me OR p.circle_id IS NULL OR EXISTS (SELECT 1 FROM circle_members cm WHERE cm.circle_id = p.circle_id AND cm.user_id = $me))
-      ORDER BY COALESCE(p.taken_at, p.created_at) DESC LIMIT 600`).all({ owner: t.id, me: u.id });
+    if (!t || blockedEither(u.id, t.id)) throw new HttpError(404, 'Not found.');
+    const rel = relation(u.id, t.id);
     const { settings } = settingsOf(u);
     const ld = RD.lastDelivery(now(), u.tz, settings.deliveries).getTime();
+    // Your circle: everything, any time. People you follow: their posts for followers, once delivered.
+    let posts = [];
+    if (rel === 'self' || rel === 'circle') {
+      posts = q(`SELECT p.* FROM posts p WHERE p.user_id = $owner AND p.album_circle_id IS NULL
+        AND ($owner = $me OR p.circle_id IS NULL OR EXISTS (SELECT 1 FROM circle_members cm WHERE cm.circle_id = p.circle_id AND cm.user_id = $me))
+        ORDER BY COALESCE(p.taken_at, p.created_at) DESC LIMIT 600`).all({ owner: t.id, me: u.id });
+    } else if (rel === 'following') {
+      posts = q(`SELECT p.* FROM posts p WHERE p.user_id = ? AND p.album_circle_id IS NULL AND p.circle_id IS NULL AND p.audience = 'followers'
+        AND (p.imported = 1 OR p.created_at < ?) ORDER BY COALESCE(p.taken_at, p.created_at) DESC LIMIT 600`).all(t.id, ld);
+    }
     return {
-      user: userDTO(t, u.id), isSelf: t.id === u.id,
-      friendsSince: t.id === u.id ? null : q('SELECT created_at FROM friendships WHERE user_id = ? AND friend_id = ?').get(u.id, t.id)?.created_at,
-      posts: posts
-        .filter((p) => t.id === u.id || p.imported || p.created_at < ld) // friends' new posts wait for delivery here too
-        .map((p) => {
-          const cover = q('SELECT id FROM photos WHERE post_id = ? ORDER BY idx LIMIT 1').get(p.id);
-          return {
-            id: p.id, cover: cover ? `/photos/${cover.id}` : null, count: q('SELECT COUNT(*) AS n FROM photos WHERE post_id = ?').get(p.id).n,
-            date: p.taken_at ?? p.created_at, imported: !!p.imported,
-            seen: t.id === u.id || !!q('SELECT 1 FROM views WHERE user_id = ? AND post_id = ?').get(u.id, p.id),
-          };
-        }),
+      user: userDTO(t, u.id), isSelf: rel === 'self', relation: rel,
+      followsYou: followsActive(t.id, u.id),
+      friendsSince: rel === 'circle' ? q('SELECT created_at FROM friendships WHERE user_id = ? AND friend_id = ?').get(u.id, t.id)?.created_at : null,
+      followMode: t.follow_mode,
+      posts: posts.map((p) => {
+        const cover = q('SELECT id FROM photos WHERE post_id = ? ORDER BY idx LIMIT 1').get(p.id);
+        return {
+          id: p.id, cover: cover ? `/photos/${cover.id}` : null, count: q('SELECT COUNT(*) AS n FROM photos WHERE post_id = ?').get(p.id).n,
+          date: p.taken_at ?? p.created_at, imported: !!p.imported,
+          seen: rel === 'self' || !!q('SELECT 1 FROM views WHERE user_id = ? AND post_id = ?').get(u.id, p.id),
+        };
+      }),
     };
+  });
+
+  // ---------- following: anyone on Finite, by search; no suggestions ----------
+
+  route('GET', '/api/search', ({ u, url }) => {
+    if (!limiter.allow(`search:${u.id}`, 120, 3600_000)) throw new HttpError(429, 'Lots of searching. Try again in a bit.');
+    const term = String(url.searchParams.get('q') || '').trim().replace(/^@/, '').slice(0, 40);
+    if (term.length < 2) return { results: [] };
+    const like = `%${term.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
+    const rows = q(`SELECT u.* FROM users u
+      WHERE u.id != $me
+        AND (u.username = $exact COLLATE NOCASE OR (u.searchable = 1 AND (u.username LIKE $like ESCAPE '\\' OR u.display_name LIKE $like ESCAPE '\\')))
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = $me AND b.blocked_id = u.id) OR (b.blocker_id = u.id AND b.blocked_id = $me))
+      ORDER BY (u.username = $exact COLLATE NOCASE) DESC, u.display_name COLLATE NOCASE LIMIT 20`).all({ me: u.id, exact: term, like });
+    return { results: rows.map((r) => ({ ...userDTO(r, u.id), relation: relation(u.id, r.id) })) };
+  });
+
+  route('POST', '/api/follows', async ({ req, u }) => {
+    if (!limiter.allow(`follow:${u.id}`, 200, DAY)) throw new HttpError(429, 'That’s a lot of following for one day.');
+    const b = await json(req);
+    const t = b.userId ? userById(Number(b.userId)) : q('SELECT * FROM users WHERE username = ?').get(String(b.username || '').replace(/^@/, ''));
+    if (!t || t.id === u.id || blockedEither(u.id, t.id)) throw new HttpError(404, 'No one by that name.');
+    const status = t.follow_mode === 'open' ? 'active' : 'pending';
+    q('INSERT INTO follows (follower_id, followee_id, status, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING').run(u.id, t.id, status, ms());
+    return { relation: relation(u.id, t.id) };
+  });
+
+  route('DELETE', '/api/follows/:id', ({ u, params }) => {
+    q('DELETE FROM follows WHERE follower_id = ? AND followee_id = ?').run(u.id, Number(params.id));
+    return { ok: true };
+  });
+
+  route('GET', '/api/follows', ({ u }) => {
+    const list = (sql) => q(sql).all(u.id).map((r) => ({ ...userDTO(r, u.id), relation: relation(u.id, r.id) }));
+    return {
+      following: list(`SELECT u.* FROM follows f JOIN users u ON u.id = f.followee_id WHERE f.follower_id = ? AND f.status = 'active' ORDER BY u.display_name COLLATE NOCASE`),
+      requested: list(`SELECT u.* FROM follows f JOIN users u ON u.id = f.followee_id WHERE f.follower_id = ? AND f.status = 'pending' ORDER BY f.created_at DESC`),
+      followers: list(`SELECT u.* FROM follows f JOIN users u ON u.id = f.follower_id WHERE f.followee_id = ? AND f.status = 'active' ORDER BY u.display_name COLLATE NOCASE`),
+      requests: list(`SELECT u.* FROM follows f JOIN users u ON u.id = f.follower_id WHERE f.followee_id = ? AND f.status = 'pending' ORDER BY f.created_at DESC`),
+    };
+  });
+
+  route('POST', '/api/follows/requests/:id/accept', ({ u, params }) => {
+    const r = q("UPDATE follows SET status = 'active' WHERE follower_id = ? AND followee_id = ? AND status = 'pending'").run(Number(params.id), u.id);
+    if (!r.changes) throw bad('That request is gone.');
+    return { ok: true };
+  });
+  route('DELETE', '/api/follows/requests/:id', ({ u, params }) => {
+    q("DELETE FROM follows WHERE follower_id = ? AND followee_id = ? AND status = 'pending'").run(Number(params.id), u.id);
+    return { ok: true };
+  });
+  route('DELETE', '/api/followers/:id', ({ u, params }) => {
+    q('DELETE FROM follows WHERE follower_id = ? AND followee_id = ?').run(Number(params.id), u.id);
+    return { ok: true };
+  });
+
+  // ---------- your circle: in person, or a personal invite you confirm ----------
+
+  const SLOT_MS = 30_000;
+  const sign = (uid, slot) => crypto.createHmac('sha256', secret).update(`circle|${uid}|${slot}`).digest('base64url').slice(0, 22);
+  /** The in-person code: changes every 30 seconds, so you have to be together to use it. */
+  function circleCode(uid) {
+    const slot = Math.floor(ms() / SLOT_MS);
+    return { token: `${uid}.${slot}.${sign(uid, slot)}`, expiresAt: (slot + 1) * SLOT_MS };
+  }
+  function checkCircleCode(token) {
+    const m = String(token || '').match(/^(\d+)\.(\d+)\.([\w-]{22})$/);
+    if (!m) return null;
+    const [, uid, slot, sig] = m;
+    const cur = Math.floor(ms() / SLOT_MS);
+    if (!(+slot === cur || +slot === cur - 1)) return null; // this slot or the one just before
+    const want = sign(+uid, +slot);
+    if (!crypto.timingSafeEqual(Buffer.from(want), Buffer.from(sig))) return null;
+    return userById(+uid) || null;
+  }
+  function takeHold(code) {
+    const h = q('SELECT * FROM circle_holds WHERE code = ?').get(String(code || ''));
+    if (!h || h.expires_at < ms()) return null;
+    q('DELETE FROM circle_holds WHERE code = ?').run(h.code);
+    return h;
+  }
+
+  route('GET', '/api/circle/code', ({ req, u }) => {
+    const c = circleCode(u.id);
+    return { ...c, url: `${origin(req)}/c/${c.token}`, slotMs: SLOT_MS };
+  });
+
+  // Scanning a code (signed in or not) turns it into a 15-minute hold, so someone new can sign up first.
+  route('POST', '/api/circle/hold', { auth: 'none' }, async ({ req }) => {
+    rate(req, 'circlehold', 60, 3600_000);
+    const b = await json(req);
+    const inviter = checkCircleCode(b.token);
+    if (!inviter) throw bad('That code has changed. Ask them to show it again; it refreshes every 30 seconds.');
+    const code = A.token(16);
+    q('INSERT INTO circle_holds (code, inviter_id, expires_at) VALUES (?, ?, ?)').run(code, inviter.id, ms() + 15 * 60_000);
+    return { hold: code, inviter: { displayName: inviter.display_name, username: inviter.username } };
+  });
+
+  route('POST', '/api/circle/join', async ({ req, u }) => {
+    const b = await json(req);
+    const h = takeHold(b.hold);
+    if (!h) throw bad('That code has expired. Scan it again.');
+    tx(db, () => befriend(h.inviter_id, u.id));
+    return { user: userDTO(userById(h.inviter_id), u.id) };
+  });
+
+  route('GET', '/api/circle/requests', ({ u }) => ({
+    toConfirm: q('SELECT u.* FROM circle_requests r JOIN users u ON u.id = r.joiner_id WHERE r.inviter_id = ? ORDER BY r.created_at DESC').all(u.id).map((x) => userDTO(x, u.id)),
+    waiting: q('SELECT u.* FROM circle_requests r JOIN users u ON u.id = r.inviter_id WHERE r.joiner_id = ? ORDER BY r.created_at DESC').all(u.id).map((x) => userDTO(x, u.id)),
+  }));
+  route('POST', '/api/circle/requests/:id/confirm', ({ u, params }) => {
+    const j = Number(params.id);
+    if (!q('SELECT 1 FROM circle_requests WHERE inviter_id = ? AND joiner_id = ?').get(u.id, j)) throw bad('That request is gone.');
+    tx(db, () => befriend(u.id, j));
+    return { ok: true };
+  });
+  route('DELETE', '/api/circle/requests/:id', ({ u, params }) => {
+    const o = Number(params.id);
+    q('DELETE FROM circle_requests WHERE (inviter_id = ? AND joiner_id = ?) OR (inviter_id = ? AND joiner_id = ?)').run(u.id, o, o, u.id);
+    return { ok: true };
+  });
+  // Already on Finite and got a personal invite: same "is this them?" step for the inviter.
+  route('POST', '/api/invite/:code/accept', ({ u, params }) => {
+    const inv = validInvite(params.code);
+    if (!inv) throw bad('That invite has expired. Ask for a fresh one.');
+    if (inv.inviter_id === u.id) throw bad('That’s your own invite. Send it to someone you know.');
+    if (blockedEither(inv.inviter_id, u.id)) throw new HttpError(404, 'Not found.');
+    tx(db, () => {
+      q('UPDATE invites SET used_by = ?, used_at = ? WHERE code = ?').run(u.id, ms(), inv.code);
+      if (!isFriend(inv.inviter_id, u.id)) q('INSERT OR IGNORE INTO circle_requests (inviter_id, joiner_id, created_at) VALUES (?, ?, ?)').run(inv.inviter_id, u.id, ms());
+    });
+    return { inviter: userDTO(userById(inv.inviter_id), u.id), waitingForConfirm: !isFriend(inv.inviter_id, u.id) };
+  });
+
+  // ---------- comments: circles only, no counts, no likes ----------
+
+  route('GET', '/api/posts/:id/comments', ({ u, params }) => {
+    const p = q('SELECT * FROM posts WHERE id = ?').get(Number(params.id));
+    if (!p || !canComment(u.id, p)) throw new HttpError(404, 'Not found.');
+    const rows = q(`SELECT c.*, u.username, u.display_name, u.avatar_photo, u.bio, u.birthday, u.id AS uid FROM comments c JOIN users u ON u.id = c.user_id
+      WHERE c.post_id = ? AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = ? AND b.blocked_id = c.user_id) OR (b.blocker_id = c.user_id AND b.blocked_id = ?))
+      ORDER BY c.created_at`).all(p.id, u.id, u.id);
+    return { comments: rows.map((c) => ({ id: c.id, text: c.text, at: c.created_at, user: userDTO(userById(c.user_id), u.id), mine: c.user_id === u.id, canDelete: c.user_id === u.id || p.user_id === u.id })) };
+  });
+  route('POST', '/api/posts/:id/comments', async ({ req, u, params }) => {
+    if (!limiter.allow(`comment:${u.id}`, 100, DAY)) throw new HttpError(429, 'That’s a lot of comments today. Maybe call them?');
+    const p = q('SELECT * FROM posts WHERE id = ?').get(Number(params.id));
+    if (!p || !canComment(u.id, p)) throw new HttpError(403, 'Only people in their circle can comment.');
+    const b = await json(req);
+    const text = str(b.text, 500, 'Comment');
+    if (!text) throw bad('Write something first.');
+    const id = Number(q('INSERT INTO comments (post_id, user_id, text, created_at) VALUES (?, ?, ?, ?)').run(p.id, u.id, text, ms()).lastInsertRowid);
+    return { id };
+  });
+  route('DELETE', '/api/comments/:id', ({ u, params }) => {
+    const c = q('SELECT c.*, p.user_id AS owner FROM comments c JOIN posts p ON p.id = c.post_id WHERE c.id = ?').get(Number(params.id));
+    if (!c || (c.user_id !== u.id && c.owner !== u.id)) throw new HttpError(404, 'Not found.');
+    q('DELETE FROM comments WHERE id = ?').run(c.id);
+    return { ok: true };
+  });
+
+  // ---------- safety: block, report, delete your account ----------
+
+  route('POST', '/api/blocks', async ({ req, u }) => {
+    const b = await json(req);
+    const t = b.userId ? userById(Number(b.userId)) : q('SELECT * FROM users WHERE username = ?').get(String(b.username || ''));
+    if (!t || t.id === u.id) throw new HttpError(404, 'Not found.');
+    tx(db, () => {
+      q('INSERT OR IGNORE INTO blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)').run(u.id, t.id, ms());
+      q('DELETE FROM friendships WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)').run(u.id, t.id, t.id, u.id);
+      q('DELETE FROM follows WHERE (follower_id = ? AND followee_id = ?) OR (follower_id = ? AND followee_id = ?)').run(u.id, t.id, t.id, u.id);
+      q('DELETE FROM circle_requests WHERE (inviter_id = ? AND joiner_id = ?) OR (inviter_id = ? AND joiner_id = ?)').run(u.id, t.id, t.id, u.id);
+      q('DELETE FROM circle_members WHERE user_id = ? AND circle_id IN (SELECT id FROM circles WHERE owner_id = ?)').run(t.id, u.id);
+      q('DELETE FROM circle_members WHERE user_id = ? AND circle_id IN (SELECT id FROM circles WHERE owner_id = ?)').run(u.id, t.id);
+    });
+    return { ok: true };
+  });
+  route('GET', '/api/blocks', ({ u }) => q('SELECT u.* FROM blocks b JOIN users u ON u.id = b.blocked_id WHERE b.blocker_id = ? ORDER BY b.created_at DESC').all(u.id)
+    .map((r) => ({ id: r.id, username: r.username, displayName: r.display_name })));
+  route('DELETE', '/api/blocks/:id', ({ u, params }) => {
+    q('DELETE FROM blocks WHERE blocker_id = ? AND blocked_id = ?').run(u.id, Number(params.id));
+    return { ok: true };
+  });
+
+  route('POST', '/api/reports', async ({ req, u }) => {
+    if (!limiter.allow(`report:${u.id}`, 50, DAY)) throw new HttpError(429, 'Thanks. That’s plenty of reports for today.');
+    const b = await json(req);
+    if (!['post', 'comment', 'user'].includes(b.kind)) throw bad('Report a post, a comment or a person.');
+    const ref = Number(b.id);
+    const exists = b.kind === 'post' ? canSee(u.id, q('SELECT * FROM posts WHERE id = ?').get(ref))
+      : b.kind === 'comment' ? !!q('SELECT 1 FROM comments WHERE id = ?').get(ref) : !!userById(ref);
+    if (!exists) throw new HttpError(404, 'Not found.');
+    q('INSERT INTO reports (reporter_id, kind, ref, reason, created_at) VALUES (?, ?, ?, ?, ?)').run(u.id, b.kind, ref, str(b.reason, 300, 'Reason') || '', ms());
+    return { ok: true };
+  });
+
+  const adminOnly = (u) => { if (!u.is_admin) throw new HttpError(404, 'Not found.'); };
+  route('GET', '/api/admin/reports', ({ u }) => {
+    adminOnly(u);
+    return q('SELECT * FROM reports WHERE resolved_at IS NULL ORDER BY created_at DESC LIMIT 200').all().map((r) => {
+      let what = null;
+      if (r.kind === 'post') { const p = q('SELECT * FROM posts WHERE id = ?').get(r.ref); what = p && { caption: p.caption, author: userById(p.user_id)?.username, photo: q('SELECT id FROM photos WHERE post_id = ? ORDER BY idx LIMIT 1').get(p.id)?.id }; }
+      if (r.kind === 'comment') { const c = q('SELECT * FROM comments WHERE id = ?').get(r.ref); what = c && { text: c.text, author: userById(c.user_id)?.username }; }
+      if (r.kind === 'user') { const x = userById(r.ref); what = x && { username: x.username, displayName: x.display_name, bio: x.bio }; }
+      return { id: r.id, kind: r.kind, ref: r.ref, reason: r.reason, at: r.created_at, reporter: userById(r.reporter_id)?.username ?? null, what };
+    });
+  });
+  route('POST', '/api/admin/reports/:id', async ({ req, u, params }) => {
+    adminOnly(u);
+    const b = await json(req);
+    const r = q('SELECT * FROM reports WHERE id = ?').get(Number(params.id));
+    if (!r) throw new HttpError(404, 'Not found.');
+    if (b.action === 'remove') {
+      if (r.kind === 'post') removePost(r.ref);
+      else if (r.kind === 'comment') q('DELETE FROM comments WHERE id = ?').run(r.ref);
+      else if (r.kind === 'user' && r.ref !== u.id) deleteUser(r.ref);
+    }
+    q('UPDATE reports SET resolved_at = ? WHERE id = ? OR (kind = ? AND ref = ? AND resolved_at IS NULL)').run(ms(), r.id, r.kind, r.ref);
+    return { ok: true };
+  });
+
+  function removePost(id) {
+    const photos = q('SELECT id FROM photos WHERE post_id = ?').all(id);
+    q('DELETE FROM posts WHERE id = ?').run(id);
+    for (const ph of photos) fs.rmSync(path.join(photoDir, `${ph.id}.jpg`), { force: true });
+    if (photos.length) q('DELETE FROM photos WHERE post_id IS NULL AND id IN (' + photos.map(() => '?').join(',') + ')').run(...photos.map((x) => x.id));
+  }
+  function deleteUser(id) {
+    const photos = q('SELECT id FROM photos WHERE owner_id = ?').all(id);
+    tx(db, () => {
+      q('DELETE FROM photos WHERE owner_id = ?').run(id);
+      q('DELETE FROM users WHERE id = ?').run(id); // everything else goes with it (ON DELETE CASCADE)
+    });
+    for (const ph of photos) fs.rmSync(path.join(photoDir, `${ph.id}.jpg`), { force: true });
+  }
+
+  // Deleting your account removes your posts, photos, comments, likes, follows, circle and devices.
+  route('DELETE', '/api/me', async ({ req, res, u }) => {
+    const b = await json(req);
+    if (!A.verifyPassword(String(b.password || ''), u.pass_hash)) throw new HttpError(401, 'That password isn’t right.');
+    deleteUser(u.id);
+    res.setHeader('Set-Cookie', 'finite_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+    return { ok: true };
   });
 
   route('GET', '/api/friends', ({ u }) => q(`SELECT u.*, f.created_at AS since FROM friendships f JOIN users u ON u.id = f.friend_id
@@ -1074,8 +1387,8 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
   route('POST', '/api/invites', ({ req, u }) => {
     if (!limiter.allow(`invite:${u.id}`, 30, DAY)) throw new HttpError(429, 'That’s a lot of invites for one day.');
     const code = A.code(8);
-    q('INSERT INTO invites (code, inviter_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(code, u.id, ms(), ms() + 14 * DAY);
-    return { code, url: `${origin(req)}/i/${code}`, expiresInDays: 14 };
+    q('INSERT INTO invites (code, inviter_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(code, u.id, ms(), ms() + DAY);
+    return { code, url: `${origin(req)}/i/${code}`, expiresInHours: 24 };
   });
 
   route('GET', '/api/invites', ({ u }) => q('SELECT code, created_at AS createdAt, expires_at AS expiresAt FROM invites WHERE inviter_id = ? AND used_by IS NULL AND expires_at > ? ORDER BY created_at DESC').all(u.id, ms()));
@@ -1355,7 +1668,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     if (ph && u) {
       if (ph.owner_id === u.id) ok = true;
       else if (ph.post_id) ok = canSee(u.id, q('SELECT * FROM posts WHERE id = ?').get(ph.post_id));
-      else ok = !!q('SELECT 1 FROM users WHERE avatar_photo = ?').get(ph.id) && isFriend(u.id, ph.owner_id);
+      else ok = !!q('SELECT 1 FROM users WHERE avatar_photo = ?').get(ph.id) && !blockedEither(u.id, ph.owner_id);
     }
     if (!ok) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
     res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=31536000, immutable' });
@@ -1396,6 +1709,8 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       let m;
       if ((m = p.match(/^\/photos\/([\w-]+)$/))) return servePhoto(req, res, m[1], sessionUser(req));
       if ((m = p.match(/^\/i\/([A-Za-z0-9]+)$/))) return serveInvite(req, res, m[1]);
+      // In-person circle codes: the phone camera opens this link; the app takes it from there.
+      if ((m = p.match(/^\/c\/([\w.-]+)$/))) { res.writeHead(302, { Location: `/#/c/${m[1]}` }); return res.end(); }
       if ((m = p.match(/^\/og\/([A-Za-z0-9]+)$/))) return serveOg(req, res, m[1]);
       if (p === '/healthz') return sendJSON(res, 200, { ok: true });
       if (p === '/site' || p === '/site/') {
