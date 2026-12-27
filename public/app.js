@@ -549,9 +549,11 @@ async function HomePage() {
     toast(sm && sm.posts ? `You saw ${sm.posts} post${sm.posts === 1 ? '' : 's'} from ${sm.people} ${sm.people === 1 ? 'person' : 'people'} in ${sm.minutes} min.` : 'See you next delivery.');
     render();
   } }, 'I’m done');
+  const quote = QUOTES[Math.floor(Date.now() / 3600_000) % QUOTES.length];
   list.append(h('section', { class: 'delivery-end' },
     h('div', { class: 'ring', 'aria-hidden': 'true' }),
-    h('h2', {}, posts.length ? 'That’s this delivery.' : 'Nothing new right now.'),
+    h('p', { class: 'tiny' }, posts.length ? 'You’re all caught up' : 'Nothing new right now'),
+    h('figure', { class: 'end-quote' }, h('blockquote', {}, quote.q), h('figcaption', { class: 'muted' }, '— ', quote.by, quote.src ? `, ${quote.src}` : '')),
     h('p', { class: 'muted' }, f.testMode ? 'Test mode: deliveries are off, so posts show up right away.' : `When you leave, the next delivery comes at ${f.nextDelivery ? timeFmt(f.nextDelivery) : 'the top of the hour'}. Your circle is always open.`),
     f.testMode ? null : done));
   const below = h('div', { class: 'page home' });
@@ -1024,8 +1026,12 @@ async function ProfilePage(username, self) {
   if (self) {
     const pick = h('input', { type: 'file', accept: 'image/*', class: 'hidden', onchange: async (e) => {
       const f = e.target.files[0]; if (!f) return;
+      e.target.value = '';
       try {
-        const out = await E.render(await E.loadBitmap(f), { aspect: 1, maxEdge: 512 });
+        const bmp = await E.loadBitmap(f);
+        const crop = await avatarCropper(bmp);
+        if (!crop) return;
+        const out = await E.render(bmp, { aspect: 1, crop, maxEdge: 512 });
         const up = await uploadBlob(out.blob);
         await api('PATCH', '/api/me', { avatarUploadId: up.id });
         state.me = null; render();
@@ -1063,6 +1069,51 @@ async function ProfilePage(username, self) {
     p.cover ? h('img', { src: p.cover, alt: '', loading: 'lazy' }) : null, p.count > 1 ? h('span', { class: 'multi' }) : null,
     p.imported ? h('span', { class: 'old' }, new Date(p.date).getFullYear()) : null))));
   return page;
+}
+
+/** Position a new profile photo inside the circle: drag to move, slide or pinch to zoom. Resolves to a crop, or null. */
+function avatarCropper(bmp) {
+  return new Promise((resolve) => {
+    let crop = E.clampCrop(bmp.width, bmp.height, 1, { zoom: 1, cx: 0.5, cy: 0.5 });
+    const canvas = h('canvas', { class: 'av-canvas', 'aria-label': 'Drag to move your photo' });
+    const draw = () => { crop = E.clampCrop(bmp.width, bmp.height, 1, crop); E.drawPreview(canvas, bmp, 1, crop, 600); };
+    const zoom = h('input', { type: 'range', min: 1, max: 4, step: 0.01, value: 1, 'aria-label': 'Zoom', oninput: () => { crop = { ...crop, zoom: Number(zoom.value) }; draw(); } });
+    // Drag: move the crop centre opposite to the finger, scaled to the visible part of the photo.
+    const pts = new Map();
+    let last = null, pinch = null;
+    canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); last = [e.clientX, e.clientY]; });
+    canvas.addEventListener('pointermove', (e) => {
+      if (!pts.has(e.pointerId)) return;
+      pts.set(e.pointerId, [e.clientX, e.clientY]);
+      if (pts.size === 2) {
+        const [a, b] = [...pts.values()];
+        const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+        if (pinch) { crop = { ...crop, zoom: Math.min(4, Math.max(1, crop.zoom * (d / pinch))) }; zoom.value = crop.zoom; draw(); }
+        pinch = d;
+        return;
+      }
+      const r = canvas.getBoundingClientRect();
+      const { sw, sh } = E.cropRect(bmp.width, bmp.height, 1, crop);
+      crop = { ...crop, cx: crop.cx - ((e.clientX - last[0]) / r.width) * (sw / bmp.width), cy: crop.cy - ((e.clientY - last[1]) / r.height) * (sh / bmp.height) };
+      last = [e.clientX, e.clientY];
+      draw();
+    });
+    const up = (e) => { pts.delete(e.pointerId); pinch = null; const rest = [...pts.values()][0]; if (rest) last = rest; };
+    canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
+    canvas.addEventListener('wheel', (e) => { e.preventDefault(); crop = { ...crop, zoom: Math.min(4, Math.max(1, crop.zoom * (e.deltaY < 0 ? 1.06 : 0.94))) }; zoom.value = crop.zoom; draw(); }, { passive: false });
+    const finish = (val) => { bg.remove(); resolve(val); };
+    const bg = h('div', { class: 'sheet-bg', onclick: (e) => { if (e.target === bg) finish(null); } },
+      h('div', { class: 'sheet center av-sheet', role: 'dialog', 'aria-label': 'Position your photo' },
+        h('h2', { style: { margin: '2px 0 0' } }, 'Position your photo'),
+        h('p', { class: 'hint', style: { margin: 0 } }, 'Drag to move it. Pinch or use the slider to zoom.'),
+        h('div', { class: 'av-frame' }, canvas),
+        zoom,
+        h('div', { class: 'row', style: { flexWrap: 'nowrap' } },
+          h('button', { class: 'btn ghost', style: { flex: 1 }, onclick: () => finish(null) }, 'Cancel'),
+          h('button', { class: 'btn primary', style: { flex: 1 }, onclick: () => finish(crop) }, 'Use photo'))));
+    document.body.append(bg);
+    draw();
+  });
 }
 
 async function invite() {

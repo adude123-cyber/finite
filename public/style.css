@@ -486,3 +486,18 @@ input.psearch:focus { border-color: var(--line); }
 .friend .ring > .avatar { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); margin: 0; object-position: 50% 50%; }
 .friend .ring.add { display: grid; }
 .friend .plus { z-index: 1; }
+
+/* Profile photo positioning */
+.av-sheet { gap: 12px; }
+.av-frame { position: relative; width: min(72vw, 280px); aspect-ratio: 1; margin: 4px auto; border-radius: 50%; overflow: hidden; background: var(--line);
+  box-shadow: 0 0 0 4px var(--paper), 0 0 0 5px var(--line); touch-action: none; }
+.av-canvas { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+.av-canvas:active { cursor: grabbing; }
+.av-sheet input[type=range] { width: min(72vw, 280px); margin: 0 auto; accent-color: var(--ink); }
+
+/* End of the delivery: caught up, then a line worth reading */
+.delivery-end { padding: 40px 28px 30px; }
+.delivery-end .tiny { margin: 0 0 18px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-size: .72rem; font-weight: 700; }
+.end-quote { margin: 0 auto 22px; max-width: 26rem; }
+.end-quote blockquote { margin: 0; font-family: var(--serif); font-size: 1.45rem; line-height: 1.3; }
+.end-quote figcaption { margin-top: 10px; font-size: .9rem; }
