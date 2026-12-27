@@ -484,6 +484,23 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     };
   }
 
+  /** Your week, for your eyes only: time here, deliveries read, things done instead, days you posted. */
+  function weekFor(u) {
+    const days = weekDays(u);
+    const by = (rows) => Object.fromEntries(rows.map((r) => [r.day, r]));
+    const app = by(q("SELECT day, seconds FROM presence WHERE user_id = ? AND area = 'app' AND day >= ?").all(u.id, days[0]));
+    const done = by(q('SELECT local_day AS day, COUNT(*) AS n FROM instead_done WHERE user_id = ? AND local_day >= ? GROUP BY local_day').all(u.id, days[0]));
+    const posted = by(q('SELECT local_day AS day, COUNT(*) AS n FROM posts WHERE user_id = ? AND imported = 0 AND album_circle_id IS NULL AND local_day >= ? GROUP BY local_day').all(u.id, days[0]));
+    const sessions = {};
+    for (const r of q('SELECT delivery_at FROM feed_sessions WHERE user_id = ? AND delivery_at >= ?').all(u.id, ms() - 8 * DAY)) {
+      const d = R.today(new Date(r.delivery_at), u.tz); sessions[d] = (sessions[d] || 0) + 1;
+    }
+    const week = days.map((day) => ({ day, minutes: Math.round((app[day]?.seconds || 0) / 60), deliveries: sessions[day] || 0, done: done[day]?.n || 0, posted: !!posted[day] }));
+    const sum = (k) => week.reduce((a, x) => a + (typeof x[k] === 'boolean' ? (x[k] ? 1 : 0) : x[k]), 0);
+    return { week, totals: { minutes: sum('minutes'), deliveries: sum('deliveries'), done: sum('done'), postedDays: sum('posted') },
+      avgPerDay: Math.round(sum('minutes') / 7) };
+  }
+
   function plansFor(u) {
     const since = ms() - 3 * 3600_000;
     const rows = q(`SELECT p.* FROM plans p WHERE p.starts_at >= ? AND (p.user_id = ? OR EXISTS (SELECT 1 FROM friendships f WHERE f.user_id = ? AND f.friend_id = p.user_id))
@@ -994,6 +1011,8 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     if (p.user_id === u.id) return { counted: false };
     return recordView(u, p.id);
   });
+
+  route('GET', '/api/me/week', ({ u }) => weekFor(u));
 
   route('POST', '/api/cards/seen', async ({ req, u }) => {
     const b = await json(req);

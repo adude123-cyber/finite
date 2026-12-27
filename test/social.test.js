@@ -213,3 +213,19 @@ test('blocking hides people both ways; reports reach the admin; deleting an acco
   for (const p of benPhotos) assert.equal(fs.existsSync(path.join(dataDir, 'photos', `${p}.jpg`)), false);
   assert.ok(!(await ana.get('/api/friends')).body.some((f) => f.username === 'ben'));
 });
+
+test('your week: time here, deliveries read, things done instead, days you posted (only for you)', async () => {
+  const c = client();
+  assert.equal((await signup(c, 'wren')).status, 200);
+  await post(c, { caption: 'One' });
+  await c.get('/api/feed');
+  for (let i = 0; i < 5; i++) { clock += 15_000; await c.post('/api/presence', { area: 'app' }); }
+  await c.post('/api/instead/done', { ideaId: 'tea' });
+  const w = (await c.get('/api/me/week')).body;
+  assert.equal(w.week.length, 7);
+  assert.equal(w.totals.deliveries, 1);
+  assert.equal(w.totals.done, 1);
+  assert.equal(w.totals.postedDays, 1);
+  assert.ok(w.week.at(-1).minutes >= 1);
+  assert.equal((await client().get('/api/me/week')).status, 401);
+});
