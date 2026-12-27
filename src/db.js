@@ -318,7 +318,13 @@ export function open(dataDir) {
   // Additive migrations for databases made by earlier versions.
   const cols = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
   if (!cols('posts').includes('instead_text')) db.exec('ALTER TABLE posts ADD COLUMN instead_text TEXT');
-  if (!cols('users').includes('follow_mode')) db.exec("ALTER TABLE users ADD COLUMN follow_mode TEXT NOT NULL DEFAULT 'approve'");
+  if (!cols('users').includes('follow_mode')) db.exec("ALTER TABLE users ADD COLUMN follow_mode TEXT NOT NULL DEFAULT 'open'");
+  // Following is open by default (follow a company, a creator, a stranger); approving followers is opt-in.
+  // Databases from the first 2.0 build defaulted to 'approve' before anyone could choose: open them once.
+  if (!db.prepare("SELECT 1 FROM kv WHERE k = 'follow_open_default'").get()) {
+    db.exec("UPDATE users SET follow_mode = 'open'; INSERT INTO kv (k, v) VALUES ('follow_open_default', '1')");
+    db.exec("UPDATE follows SET status = 'active' WHERE status = 'pending'");
+  }
   if (!cols('users').includes('searchable')) db.exec('ALTER TABLE users ADD COLUMN searchable INTEGER NOT NULL DEFAULT 1');
   if (!cols('posts').includes('audience')) {
     // Posts made before following existed were for friends only: they stay circle-only.

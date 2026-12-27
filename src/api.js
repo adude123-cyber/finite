@@ -835,7 +835,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     if (q('SELECT 1 FROM users WHERE username = ?').get(username)) throw bad('That username is taken.');
     const recovery = A.recoveryCode();
     const id = tx(db, () => {
-      const r = q('INSERT INTO users (username, display_name, pass_hash, recovery_hash, tz, is_admin, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      const r = q('INSERT INTO users (username, display_name, pass_hash, recovery_hash, tz, is_admin, created_at, follow_mode) VALUES (?, ?, ?, ?, ?, ?, ?, \'open\')')
         .run(username, displayName, A.hashPassword(password), A.hashPassword(recovery), tz, first ? 1 : 0, ms());
       const uid = Number(r.lastInsertRowid);
       if (inv) {

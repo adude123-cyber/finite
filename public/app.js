@@ -1051,7 +1051,7 @@ async function SettingsPage() {
     h('h2', {}, 'People'),
     h('ul', { class: 'list' },
       go2('#/circle', 'Your circle', `${me.circleSize} of ${me.circleMax} · people you actually know`, me.toConfirm ? `${me.toConfirm} to confirm` : null),
-      go2('#/following', 'Following & followers', me.followMode === 'open' ? 'Anyone can follow you' : 'You approve followers', me.followRequests ? `${me.followRequests} request${me.followRequests === 1 ? '' : 's'}` : null),
+      go2('#/following', 'Following & followers', me.followMode === 'open' ? 'Follow anyone · anyone can follow you' : 'You approve your followers', me.followRequests ? `${me.followRequests} request${me.followRequests === 1 ? '' : 's'}` : null),
       go2('#/search', 'Find people', 'Search by name or username')),
     h('h2', {}, 'Blocking Instagram'),
     h('ul', { class: 'list' }, go2('#/blocking', 'Block Instagram on your phone and Mac', 'Finite works best when the endless feeds are off'),
@@ -1085,14 +1085,14 @@ async function SettingsPage() {
 
   const link = (href, label, sub) => h('li', {}, h('a', { class: 'item', href }, h('div', {}, h('div', {}, label), sub ? h('div', { class: 'hint' }, sub) : null), h('span', { class: 'muted' }, '→')));
   // Privacy
-  const openFollow = h('input', { type: 'checkbox', id: 'openfollow', checked: me.followMode === 'open', onchange: async (e) => { await api('PATCH', '/api/me', { followMode: e.target.checked ? 'open' : 'approve' }); toast(e.target.checked ? 'Anyone can follow you now.' : 'You’ll approve new followers.'); } });
+  const openFollow = h('input', { type: 'checkbox', id: 'openfollow', checked: me.followMode !== 'open', onchange: async (e) => { await api('PATCH', '/api/me', { followMode: e.target.checked ? 'approve' : 'open' }); toast(e.target.checked ? 'You’ll approve new followers first.' : 'Anyone can follow you now.'); } });
   const findable = h('input', { type: 'checkbox', id: 'findable', checked: me.searchable, onchange: async (e) => { await api('PATCH', '/api/me', { searchable: e.target.checked }); toast(e.target.checked ? 'People can find you by name.' : 'Only people who know your exact username can find you.'); } });
   const blocked = await api('GET', '/api/blocks').catch(() => []);
   put(body, h('h2', {}, 'Privacy'),
     h('div', { class: 'card stack' },
-      h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, openFollow, h('label', { for: 'openfollow', style: { margin: 0, fontWeight: 400 } }, 'Anyone can follow me without asking')),
+      h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, openFollow, h('label', { for: 'openfollow', style: { margin: 0, fontWeight: 400 } }, 'Approve followers first (private account)')),
       h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, findable, h('label', { for: 'findable', style: { margin: 0, fontWeight: 400 } }, 'People can find me by searching my name')),
-      h('div', { class: 'hint' }, 'Followers see posts you share with followers, and can only like them. Comments are for your circle.')),
+      h('div', { class: 'hint' }, 'Following is open, like following a band or a bakery. Followers see posts you share with followers and can only like them. Your circle is separate: only people you’ve met up with or confirmed, and only they can comment.')),
     blocked.length ? h('div', {}, h('h3', {}, 'Blocked'), h('ul', { class: 'list' }, blocked.map((b) => h('li', {}, h('span', { style: { flex: 1 } }, b.displayName, h('span', { class: 'hint' }, ` @${b.username}`)),
       h('button', { class: 'btn ghost subtle', onclick: async () => { await api('DELETE', `/api/blocks/${b.id}`); render(); } }, 'Unblock'))))) : null);
 

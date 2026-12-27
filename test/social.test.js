@@ -106,7 +106,7 @@ test('circles: a personal invite needs the inviter to say yes; the cap is 150', 
   app.db.prepare("DELETE FROM users WHERE username LIKE 'filler%'").run();
 });
 
-test('following: search finds people (never suggests), approval by default, latest post at once', async () => {
+test('following: search finds people (never suggests), open by default, approval if you choose, latest post at once', async () => {
   assert.equal((await ben.patch('/api/me', { searchable: false })).status, 200);
   const found = (await cy.get('/api/search?q=an')).body.results.map((x) => x.username);
   assert.ok(found.includes('ana'));
@@ -114,6 +114,8 @@ test('following: search finds people (never suggests), approval by default, late
   assert.equal((await cy.get('/api/search?q=ben')).body.results[0].username, 'ben', 'but the exact username still finds them');
   assert.equal((await cy.get('/api/search')).body.results.length, 0, 'no query, no list: nothing is suggested');
 
+  assert.equal((await ana.get('/api/me')).body.followMode, 'open', 'following is open by default');
+  await ana.patch('/api/me', { followMode: 'approve' });
   await post(ana, { caption: 'Ana for followers' });
   clock = Date.parse('2026-12-15T16:05:00Z'); // next delivery
   assert.equal((await cy.post('/api/follows', { username: 'ana' })).body.relation, 'requested');
