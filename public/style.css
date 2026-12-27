@@ -479,3 +479,10 @@ input.psearch:focus { border-color: var(--line); }
 .comment-bar .send { border: 0; background: none; color: var(--accent); font-weight: 700; font-size: .95rem; padding: 6px 4px; cursor: pointer; }
 .comment-bar .send:disabled { opacity: .4; cursor: default; }
 .icon-btn.more svg, .btn .more svg, button[aria-label="More"] svg { fill: currentColor; }
+
+/* Circle row: pin each photo to the exact centre of its ring, independent of grid/inline/button quirks (iOS Safari) */
+.friend { -webkit-appearance: none; appearance: none; }
+.friend .ring { position: relative; display: block; flex: none; }
+.friend .ring > .avatar { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); margin: 0; object-position: 50% 50%; }
+.friend .ring.add { display: grid; }
+.friend .plus { z-index: 1; }
