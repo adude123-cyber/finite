@@ -16,7 +16,7 @@ test('handles: whatever people paste becomes the right platform', () => {
   assert.equal(parseHandle('@Ann@Mastodon.Social').key, 'fedi:ann@mastodon.social');
   assert.equal(parseHandle('https://mastodon.social/@ann').key, 'fedi:ann@mastodon.social');
   assert.equal(parseHandle('quietband.tumblr.com').key, 'tumblr:quietband');
-  assert.equal(parseHandle('u/spez').key, 'reddit:spez');
+  assert.equal(parseHandle('u/spez').unsupported, 'Reddit'); // Reddit blocks logged-out readers now
   assert.equal(parseHandle('https://www.flickr.com/photos/12345678@N00').key, 'flickr:12345678@N00');
   assert.equal(parseHandle('https://example.com/blog').key, 'rss:https://example.com/blog');
   assert.deepEqual(parseHandle('https://x.com/someone'), { unsupported: 'x.com' });
@@ -81,7 +81,7 @@ test('unknown accounts say so plainly', async () => {
 });
 
 test('a plain name is tried on every platform, plus Bluesky name search', async () => {
-  assert.deepEqual(guessKeys('@NASA'), ['bsky:nasa.bsky.social', 'fedi:nasa@mastodon.social', 'tumblr:nasa', 'reddit:nasa']);
+  assert.deepEqual(guessKeys('@NASA'), ['bsky:nasa.bsky.social', 'fedi:nasa@mastodon.social', 'tumblr:nasa']);
   assert.deepEqual(guessKeys('a'), []);
   assert.deepEqual(guessKeys('has space'), []);
   const f = fake([[/searchActorsTypeahead\?q=nasa/, { actors: [{ handle: 'nasa.gov' }, { handle: 'handle.invalid' }, { handle: 'NasaFan.bsky.social' }] }]]);

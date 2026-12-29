@@ -34,7 +34,7 @@ export function parseHandle(raw) {
     if (host.endsWith('.tumblr.com')) return key('tumblr', host.split('.')[0]);
     if (host === 'tumblr.com' && parts[0]) return key('tumblr', parts[0].toLowerCase());
     if (host === 'flickr.com' && parts[0] === 'photos' && /^\d+@N\d\d$/i.test(parts[1] || '')) return key('flickr', parts[1].toUpperCase());
-    if (host === 'reddit.com' && /^(u|user)$/.test(parts[0]) && parts[1]) return key('reddit', parts[1].toLowerCase());
+    if (/(^|\.)reddit\.com$/.test(host) || host === 'redd.it') return { unsupported: 'Reddit' };
     if (parts[0]?.startsWith('@') && parts.length === 1) return key('fedi', `${parts[0].slice(1).toLowerCase()}@${host}`); // https://mastodon.social/@user
     if (host === 'instagram.com') return null; // Instagram has its own path
     return key('rss', url.href.replace(/#.*$/, ''));
@@ -44,7 +44,7 @@ export function parseHandle(raw) {
   if (/^[a-z0-9_.-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(s)) return key('fedi', s.toLowerCase());
   // u/name (Reddit)
   let m = s.match(/^\/?u\/([a-z0-9_-]{3,20})$/i);
-  if (m) return key('reddit', m[1].toLowerCase());
+  if (m) return { unsupported: 'Reddit' };
   // name.tumblr.com
   m = s.match(/^([a-z0-9-]{1,32})\.tumblr\.com$/i);
   if (m) return key('tumblr', m[1].toLowerCase());
@@ -65,7 +65,6 @@ export function guessKeys(raw) {
   if (/^[a-z0-9-]+$/.test(n)) out.push(`bsky:${n}.bsky.social`);
   if (/^[a-z0-9_]{1,30}$/.test(n)) out.push(`fedi:${n}@mastodon.social`);
   if (/^[a-z0-9-]{1,32}$/.test(n)) out.push(`tumblr:${n}`);
-  if (/^[a-z0-9_-]{3,20}$/.test(n)) out.push(`reddit:${n}`);
   return out;
 }
 

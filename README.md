@@ -137,9 +137,8 @@ Search also accepts handles and links from other places. No developer account or
 - **Mastodon** and other fediverse servers: `@name@server` or a profile link (public API, or the profile's RSS feed)
 - **Tumblr**: `name.tumblr.com` (RSS)
 - **Flickr**: a `flickr.com/photos/<id>@N00` link (public photo feed)
-- **Reddit**: `u/name` (RSS; Reddit sometimes refuses servers)
 - **Any blog or website** with an RSS or Atom feed: paste its link
 
-X/Twitter, TikTok, Threads, Facebook and Snapchat need an account or API key to read, so Finite says so instead.
+X/Twitter, TikTok, Threads, Facebook, Snapchat and Reddit need an account or API key to read, so Finite says so instead.
 
 Deliveries stay small however much you follow: your circle comes in full, everyone else only with their latest new post, at most 30 posts per delivery, and following is capped at 300 accounts. Profiles of people outside your circle show just their latest post.

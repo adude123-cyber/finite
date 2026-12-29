@@ -881,10 +881,10 @@ async function HomePage() {
     return page;
   }
   const people = new Set(posts.map((i) => i.post?.author?.username || i.ig?.username)).size;
-  list.append(h('header', { class: 'dhead' },
-    h('span', { class: 'dhead-kicker' }, f.testMode ? 'Everything new' : `${timeFmt(f.lastDelivery)} delivery`),
-    h('h2', {}, posts.length ? `${posts.length} new post${posts.length === 1 ? '' : 's'}` : 'Nothing new'),
-    h('span', { class: 'hint' }, posts.length ? `from ${people} ${people === 1 ? 'person' : 'people'} · newest first${f.testMode ? '' : ` · next at ${timeFmt(f.nextDelivery)}`}` : '')));
+  if (posts.length) list.append(h('header', { class: 'dhead' },
+    h('span', { class: 'dhead-kicker' }, f.testMode ? 'Right now' : `${timeFmt(f.lastDelivery)} delivery`),
+    h('h2', {}, `${posts.length} new post${posts.length === 1 ? '' : 's'}`),
+    h('span', { class: 'hint' }, `from ${people} ${people === 1 ? 'person' : 'people'} · newest first${f.testMode ? '' : ` · next at ${timeFmt(f.nextDelivery)}`}`)));
   deliveryItems(f, list);
 
   // The end of this delivery.
@@ -1902,7 +1902,7 @@ async function SearchPage() {
   const q = h('input', { type: 'search', class: 'psearch', placeholder: 'Name, @handle or a link', autocapitalize: 'none', autocomplete: 'off', 'aria-label': 'Search people' });
   const results = h('ul', { class: 'plist' });
   const igBox = h('div', { class: 'ig-box' });
-  const hint = h('p', { class: 'hint' }, igOn || true ? 'Find people on Finite, or follow public accounts elsewhere: Instagram, Bluesky (name.bsky.social), Mastodon (@name@server), Tumblr, Flickr, Reddit (u/name) or any blog with a feed. Paste a link or a handle. No logins needed. X, TikTok, Threads and Facebook don’t allow it.' : 'Search for someone you know. Finite never suggests people or shows who’s popular.');
+  const hint = h('p', { class: 'hint' }, igOn || true ? 'Find people on Finite, or follow public accounts elsewhere: Instagram, Bluesky (name.bsky.social), Mastodon (@name@server), Tumblr, Flickr or any blog with a feed. Paste a link or a handle. No logins needed. X, TikTok, Threads, Facebook and Reddit don’t allow it.' : 'Search for someone you know. Finite never suggests people or shows who’s popular.');
   let timer, last = '';
   const run = async () => {
     const term = q.value.trim();
@@ -1914,7 +1914,7 @@ async function SearchPage() {
     results.replaceChildren(...(r.results.length ? [h('li', { class: 'psection' }, 'On Finite'), ...r.results.map((x) => h('li', {},
       h('a', { class: 'prow', href: `#/u/${encodeURIComponent(x.username)}` }, avatar(x, 48), h('div', { class: 'pwho' }, h('div', { class: 'pname' }, x.username), h('div', { class: 'psub' }, x.displayName))), relButton(x)))]
       : [h('li', { class: 'pempty' }, r.error || 'No one on Finite by that name.')]));
-    igBox.replaceChildren(h('div', { class: 'psection' }, 'Other platforms'), h('p', { class: 'hint other-wait' }, h('span', { class: 'boot-ring small', 'aria-hidden': 'true' }), 'Looking on Instagram, Bluesky, Mastodon, Tumblr and Reddit…'));
+    igBox.replaceChildren(h('div', { class: 'psection' }, 'Other platforms'), h('p', { class: 'hint other-wait' }, h('span', { class: 'boot-ring small', 'aria-hidden': 'true' }), 'Looking on Instagram, Bluesky, Mastodon and Tumblr…'));
     const rv = await api('GET', `/api/ig/search?q=${encodeURIComponent(term)}`).catch((e) => ({ results: [], error: e.message }));
     if (term !== last) return;
     const rows = rv.results.map((l) => {
@@ -2453,7 +2453,7 @@ function LegalPage(which) {
     sec('Who can see what',
       'Posts go to the audience you choose: your followers and circle, only your circle, or a group. Comments are seen only by the poster’s circle. Nobody sees follower, like or comment counts; only you see who liked your posts. Your week is only for you.'),
     sec('Other services Finite talks to',
-      'Weather comes from Open-Meteo using the town you typed. Calendar links you add are read by Finite’s server. Public accounts you follow on Instagram, Bluesky, Mastodon, Tumblr, Flickr, Reddit or a blog are fetched by Finite’s server from what those sites publish for everyone, and their pictures are cached there, so your phone never contacts them. Finite isn’t affiliated with any of them.'),
+      'Weather comes from Open-Meteo using the town you typed. Calendar links you add are read by Finite’s server. Public accounts you follow on Instagram, Bluesky, Mastodon, Tumblr, Flickr or a blog are fetched by Finite’s server from what those sites publish for everyone, and their pictures are cached there, so your phone never contacts them. Finite isn’t affiliated with any of them.'),
     sec('Keeping and deleting',
       'Your data stays until you delete it. Deleting a post removes it and its photos. Settings → Delete account removes your account, posts, photos, comments, likes, follows and settings straight away. Login sessions expire after 90 days.'),
     sec('Safety',
