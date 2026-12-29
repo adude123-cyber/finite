@@ -1,0 +1,66 @@
+# Generate Finite.xcodeproj with: xcodegen generate   (run in this folder)
+name: Finite
+options:
+  bundleIdPrefix: app.finite
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""
+targets:
+  Finite:
+    type: application
+    platform: iOS
+    sources:
+      - path: Finite
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.finite.ios
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: Finite/Finite.entitlements
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Finite
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_NSCameraUsageDescription: "Finite uses the camera to scan a friend’s circle code when you’re together."
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Choose photos to share with your circle."
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+    info:
+      path: Finite/Info.plist
+      properties:
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        CFBundleURLTypes:
+          - CFBundleURLName: app.finite.ios
+            CFBundleURLSchemes: [finite]
+  FiniteTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: FiniteTests
+    dependencies:
+      - target: Finite
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.finite.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Finite.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Finite"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  Finite:
+    build:
+      targets:
+        Finite: all
+        FiniteTests: [test]
+    test:
+      targets: [FiniteTests]

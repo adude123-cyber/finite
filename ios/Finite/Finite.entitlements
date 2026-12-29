@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Screen Time blocking. Works in development builds on your own device; App Store builds need Apple's
+	     Family Controls (Distribution) approval for this bundle id. -->
+	<key>com.apple.developer.family-controls</key>
+	<true/>
+</dict>
+</plist>
