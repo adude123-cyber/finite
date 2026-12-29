@@ -1902,7 +1902,7 @@ async function SearchPage() {
   const q = h('input', { type: 'search', class: 'psearch', placeholder: 'Name, @handle or a link', autocapitalize: 'none', autocomplete: 'off', 'aria-label': 'Search people' });
   const results = h('ul', { class: 'plist' });
   const igBox = h('div', { class: 'ig-box' });
-  const hint = h('p', { class: 'hint' }, igOn || true ? 'Find people on Finite, or follow public accounts elsewhere: Instagram, Bluesky (name.bsky.social), Mastodon (@name@server), Tumblr, Flickr or any blog with a feed. Paste a link or a handle. No logins needed. X, TikTok, Threads, Facebook and Reddit don’t allow it.' : 'Search for someone you know. Finite never suggests people or shows who’s popular.');
+  const hint = h('p', { class: 'hint' }, igOn || true ? 'Find people on Finite, or follow public accounts elsewhere: Instagram, Bluesky (name.bsky.social), Mastodon (@name@server), Tumblr, Flickr or any blog with a feed. Paste a link or a handle. No logins needed.' : 'Search for someone you know. Finite never suggests people or shows who’s popular.');
   let timer, last = '';
   const run = async () => {
     const term = q.value.trim();
