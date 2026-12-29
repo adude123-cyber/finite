@@ -1225,6 +1225,38 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     return { candidates: out };
   });
 
+  // One search, every platform: a link or handle goes to its platform; a plain name is tried on each.
+  const missCache = new Map(); // key -> when it wasn't found, so typing doesn't re-ask for 15 minutes
+  route('GET', '/api/ig/search', async ({ u, url }) => {
+    requireSearch(u);
+    const raw = String(url.searchParams.get('q') || '').trim().slice(0, 300);
+    if (raw.length < 2) return { results: [] };
+    const hd = parseHandle(raw);
+    if (hd?.unsupported) return { results: [], unsupported: hd.unsupported };
+    let keys = [], exact = false;
+    if (hd?.key) { keys = [hd.key]; exact = true; }
+    else {
+      const igu = normalizeUsername(raw);
+      if (igu && ig.enabled) keys.push(igu);
+      keys.push(...await ig.guesses(raw));
+    }
+    keys = [...new Set(keys)].slice(0, 8);
+    const t = ms();
+    const found = await Promise.all(keys.map(async (k) => {
+      if (!exact && t - (missCache.get(k) || 0) < 15 * 60_000) return null;
+      try {
+        const account = await Promise.race([ig.lookup(k), new Promise((_, rej) => setTimeout(() => rej(new IgError(504, 'Too slow')), 9000))]);
+        return { account, recent: ig.recent(k, 3), following: igFollowing(u.id).has(k) };
+      } catch (e) {
+        if (!exact) missCache.set(k, t);
+        return exact ? { error: e.message } : null;
+      }
+    }));
+    if (missCache.size > 5000) missCache.clear();
+    const err = found.find((f) => f?.error);
+    return { results: found.filter((f) => f?.account), ...(err ? { error: err.error } : {}) };
+  });
+
   route('GET', '/api/ig/lookup', async ({ u, url }) => {
     const name = igName(url.searchParams.get('username'));
     if (!ig.enabled && !name.includes(':')) throw new HttpError(503, 'Instagram search isn’t set up on this Finite yet.');

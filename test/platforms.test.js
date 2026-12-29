@@ -1,7 +1,7 @@
 // Following accounts on other platforms with no API account: handle parsing and each reader, against canned answers.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseHandle, parseFeedMedia, fetchAccount, handleOf } from '../src/platforms.js';
+import { parseHandle, parseFeedMedia, fetchAccount, handleOf, guessKeys, searchBluesky } from '../src/platforms.js';
 import { normalizeKey } from '../src/instagram.js';
 import { FetchError } from '../src/feeds.js';
 
@@ -78,4 +78,13 @@ test('feeds: photos from media tags and from images in the post, https only', ()
 
 test('unknown accounts say so plainly', async () => {
   await assert.rejects(fetchAccount('bsky:nobody.example', { fetcher: fake([]) }), (e) => e.status === 404);
+});
+
+test('a plain name is tried on every platform, plus Bluesky name search', async () => {
+  assert.deepEqual(guessKeys('@NASA'), ['bsky:nasa.bsky.social', 'fedi:nasa@mastodon.social', 'tumblr:nasa', 'reddit:nasa']);
+  assert.deepEqual(guessKeys('a'), []);
+  assert.deepEqual(guessKeys('has space'), []);
+  const f = fake([[/searchActorsTypeahead\?q=nasa/, { actors: [{ handle: 'nasa.gov' }, { handle: 'handle.invalid' }, { handle: 'NasaFan.bsky.social' }] }]]);
+  assert.deepEqual(await searchBluesky('nasa', { fetcher: f }), ['bsky:nasa.gov', 'bsky:nasafan.bsky.social']);
+  assert.deepEqual(await searchBluesky('zzz', { fetcher: f }), []); // a failed search just finds nothing
 });

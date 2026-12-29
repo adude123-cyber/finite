@@ -845,3 +845,10 @@ html:not(.scrolled) .home-page .topbar { background: transparent; border-bottom-
 .in-end { text-align: center; padding: 40px 0 12px; display: grid; justify-items: center; }
 .in-end .ring { margin: 0 auto 12px; }
 .in-end h2 { margin: 0 0 4px; }
+.other-wait { display: flex; align-items: center; gap: 10px; }
+.boot-ring.small { width: 16px; height: 16px; border-width: 2px; }
+.other-hit { display: block !important; padding: 8px 0; }
+.other-hit + .other-hit { border-top: 1px solid var(--line); }
+.plat { font-weight: 600; color: var(--ink); opacity: .7; }
+@keyframes otherSpin { to { transform: rotate(370deg); } }
+.boot-ring.small { animation: bootIn .3s ease forwards, otherSpin 1s linear infinite; }

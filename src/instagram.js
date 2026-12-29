@@ -8,7 +8,7 @@
 //   professional account owned by whoever runs this Finite (public Creator and Business accounts only).
 // Both: exact username only, photos only (videos and Reels are skipped).
 
-import { fetchAccount, platformOf, handleOf, PLATFORM_NAMES, PlatformError } from './platforms.js';
+import { fetchAccount, platformOf, handleOf, PLATFORM_NAMES, PlatformError, guessKeys, searchBluesky } from './platforms.js';
 import { safeFetch } from './feeds.js';
 
 const USERNAME = /^[a-z0-9._]{1,30}$/;
@@ -202,5 +202,12 @@ export function createInstagram({ db, config = {}, ms = Date.now, fetchImpl = fe
       return IMAGE_HOSTS.test(u.hostname) ? u.href : null; } catch { return null; }
   }
 
-  return { enabled, mode: graphOn ? 'api' : embedOn ? 'embed' : null, lookup, refresh, account, recent, mediaDTO, syncAll, imageSource };
+  /** Which accounts a plain name might be, across every platform (no network except Bluesky's name search). */
+  async function guesses(raw) {
+    const keys = guessKeys(raw);
+    const bs = await searchBluesky(raw, { fetcher, base: config.bskyBase });
+    return [...new Set([...keys, ...bs])];
+  }
+
+  return { enabled, mode: graphOn ? 'api' : embedOn ? 'embed' : null, guesses, lookup, refresh, account, recent, mediaDTO, syncAll, imageSource };
 }

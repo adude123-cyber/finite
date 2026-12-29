@@ -56,6 +56,28 @@ export function parseHandle(raw) {
   return null;
 }
 const key = (platform, id) => ({ platform, id, key: `${platform}:${id}` });
+
+/** A plain name like "nasa" could be an account anywhere: the same name on each platform that has names. */
+export function guessKeys(raw) {
+  const n = String(raw ?? '').trim().replace(/^@/, '').toLowerCase();
+  if (!/^[a-z0-9_.-]{2,30}$/.test(n)) return [];
+  const out = [];
+  if (/^[a-z0-9-]+$/.test(n)) out.push(`bsky:${n}.bsky.social`);
+  if (/^[a-z0-9_]{1,30}$/.test(n)) out.push(`fedi:${n}@mastodon.social`);
+  if (/^[a-z0-9-]{1,32}$/.test(n)) out.push(`tumblr:${n}`);
+  if (/^[a-z0-9_-]{3,20}$/.test(n)) out.push(`reddit:${n}`);
+  return out;
+}
+
+/** Bluesky's public name search: a few accounts whose name or handle starts with what you typed. */
+export async function searchBluesky(q, { fetcher = safeFetch, base = 'https://public.api.bsky.app', limit = 3 } = {}) {
+  const term = String(q ?? '').trim().replace(/^@/, '');
+  if (term.length < 2) return [];
+  try {
+    const r = await getJSON(`${base}/xrpc/app.bsky.actor.searchActorsTypeahead?q=${encodeURIComponent(term)}&limit=${limit}`, fetcher);
+    return (r?.actors ?? []).map((a) => String(a.handle || '').toLowerCase()).filter((h) => h && h !== 'handle.invalid').map((h) => `bsky:${h}`);
+  } catch { return []; }
+}
 export const platformOf = (k) => (String(k).includes(':') ? String(k).split(':')[0] : 'ig');
 export const idOf = (k) => String(k).slice(String(k).indexOf(':') + 1);
 

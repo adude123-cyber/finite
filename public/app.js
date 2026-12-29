@@ -455,8 +455,7 @@ function igCard(m, { label } = {}) {
           h('div', { class: 'name-line' }, h('span', { class: 'name' }, a.name), h('span', { class: 'time' }, ago(m.date))),
           h('div', { class: 'sub' }, label ? h('span', { class: 'tag' }, label) : null, h('span', {}, where))))),
     carousel,
-    carousel ? captionEl(a.name, cap) : h('p', { class: 'text-post' }, cap),
-    m.permalink ? h('div', { class: 'src-link' }, out(m.permalink, `View on ${m.platformName || 'Instagram'} ↗`)) : null);
+    carousel ? captionEl(a.name, cap) : h('p', { class: 'text-post' }, cap));
 }
 
 function igFollowButton(username, following, after) {
@@ -1915,25 +1914,24 @@ async function SearchPage() {
     results.replaceChildren(...(r.results.length ? [h('li', { class: 'psection' }, 'On Finite'), ...r.results.map((x) => h('li', {},
       h('a', { class: 'prow', href: `#/u/${encodeURIComponent(x.username)}` }, avatar(x, 48), h('div', { class: 'pwho' }, h('div', { class: 'pname' }, x.username), h('div', { class: 'psub' }, x.displayName))), relButton(x)))]
       : [h('li', { class: 'pempty' }, r.error || 'No one on Finite by that name.')]));
-    igBox.replaceChildren();
-    const rv = await api('GET', `/api/ig/resolve?q=${encodeURIComponent(term)}`).catch(() => ({ candidates: [] }));
+    igBox.replaceChildren(h('div', { class: 'psection' }, 'Other platforms'), h('p', { class: 'hint other-wait' }, h('span', { class: 'boot-ring small', 'aria-hidden': 'true' }), 'Looking on Instagram, Bluesky, Mastodon, Tumblr and Reddit…'));
+    const rv = await api('GET', `/api/ig/search?q=${encodeURIComponent(term)}`).catch((e) => ({ results: [], error: e.message }));
     if (term !== last) return;
-    if (rv.unsupported) igBox.append(h('p', { class: 'hint' }, `${rv.unsupported} doesn’t let anyone follow accounts without an account of their own, so Finite can’t show it.`));
-    for (const c of rv.candidates) {
-      igBox.append(h('button', { class: 'ig-look', onclick: async (e) => {
-        const btn = e.currentTarget; btn.disabled = true; btn.querySelector('.look-txt').textContent = 'Looking…';
-        try {
-          const l = await api('GET', `/api/ig/lookup?username=${encodeURIComponent(c.key)}`);
-          const a = l.account;
-          btn.replaceWith(h('div', {}, h('div', { class: 'psection' }, `On ${c.platformName}`), h('div', { class: 'ig-result' },
-            h('a', { class: 'prow', href: `#/ig/${encodeURIComponent(a.username)}` }, igAvatar(a, 48), h('div', { class: 'pwho' }, h('div', { class: 'pname' }, a.name), h('div', { class: 'psub' }, a.handle))),
-            igFollowButton(a.username, l.following)),
-            l.recent.some((m) => m.photos.length) ? h('div', { class: 'ig-thumbs' }, l.recent.filter((m) => m.photos.length).slice(0, 3).map((m) => h('img', { src: m.photos[0].url, alt: '', loading: 'lazy' }))) : null));
-        } catch (x) { btn.replaceWith(h('p', { class: 'hint' }, x.message)); }
-      } }, h('span', { class: 'ig-at' }, '@'), h('span', { class: 'look-txt' }, 'Look up ', h('b', {}, c.label), ` on ${c.platformName}`)));
-    }
+    const rows = rv.results.map((l) => {
+      const a = l.account;
+      const pics = l.recent.filter((m) => m.photos.length).slice(0, 3);
+      return h('li', { class: 'other-hit' },
+        h('div', { class: 'ig-result' },
+          h('a', { class: 'prow', href: `#/ig/${encodeURIComponent(a.username)}` }, igAvatar(a, 48),
+            h('div', { class: 'pwho' }, h('div', { class: 'pname' }, a.name), h('div', { class: 'psub' }, `${a.handle} · `, h('span', { class: 'plat' }, a.platformName)))),
+          igFollowButton(a.username, l.following)),
+        pics.length ? h('div', { class: 'ig-thumbs' }, pics.map((m) => h('img', { src: m.photos[0].url, alt: '', loading: 'lazy' }))) : null);
+    });
+    igBox.replaceChildren(h('div', { class: 'psection' }, 'Other platforms'),
+      rows.length ? h('ul', { class: 'plist other-list' }, rows) :
+        h('p', { class: 'hint' }, rv.unsupported ? `${rv.unsupported} doesn’t let anyone follow accounts without an account of their own, so Finite can’t show it.` : rv.error || 'Nothing by that name elsewhere. Try their exact handle, like name.bsky.social or @name@server, or paste a link to their profile or blog.'));
   };
-  q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 250); });
+  q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 450); });
   put(body, q, hint, results, igBox);
   setTimeout(() => q.focus(), 50);
   return page;
