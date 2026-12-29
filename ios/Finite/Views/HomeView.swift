@@ -13,6 +13,7 @@ final class HomeModel {
     var feed: Feed?
     var friends: [User] = []
     var today: TodayInfo?
+    var free: Free?
     var loading = true
     var error: String?
     private var seen = Set<Int>()
@@ -22,9 +23,11 @@ final class HomeModel {
         async let f = API.shared.feed()
         async let fr = API.shared.friends()
         async let t: TodayInfo? = try? API.shared.get("/api/today")
+        async let fr2: Free? = try? API.shared.free()
         do { feed = try await f } catch { self.error = error.localizedDescription }
         friends = (try? await fr) ?? friends
         today = await t
+        free = await fr2
         loading = false
     }
 
@@ -68,11 +71,6 @@ struct HomeView: View {
             .sharedBackgroundVisibility(.hidden)
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { showDown = true } label: { Image(systemName: "moon") }.accessibilityLabel("Put your phone down")
-                NavigationLink(value: Place.letters) {
-                    Image(systemName: "envelope").overlay(alignment: .topTrailing) {
-                        if (app.me?.lettersWaiting ?? 0) > 0 { Circle().fill(Theme.accent).frame(width: 8, height: 8).offset(x: 3, y: -2) }
-                    }
-                }.accessibilityLabel((app.me?.lettersWaiting ?? 0) > 0 ? "Letters: a new one is here" : "Letters")
                 NavigationLink(value: Place.search) { Image(systemName: "magnifyingglass") }.accessibilityLabel("Search")
             }
         }
@@ -110,8 +108,8 @@ struct HomeView: View {
         } else {
             ScrollView {
                 VStack(spacing: 14) {
-                    notices
                     CircleRow(friends: model.friends, me: app.me?.user)
+                    notices
                     if let t = model.today { TodayCard(today: t, compact: true) }
                     feedBody
                 }
@@ -127,18 +125,10 @@ struct HomeView: View {
         VStack(spacing: 14) { notices; feedBody }
     }
 
+    /// Free today sits right under your circle: it's about seeing them, not scrolling.
     @ViewBuilder var notices: some View {
-        if (app.me?.lettersWaiting ?? 0) > 0 {
-            NavigationLink(value: Place.letters) {
-                HStack(spacing: 12) {
-                    Image(systemName: "envelope").font(.title3).foregroundStyle(Theme.accent).frame(width: 42, height: 42).background(Theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(app.me?.lettersWaiting == 1 ? "A letter came this morning" : "\(app.me?.lettersWaiting ?? 0) letters came this morning").font(.body.weight(.semibold))
-                        Text("Open it when you have a quiet minute").font(.footnote).foregroundStyle(Theme.muted)
-                    }
-                    Spacer()
-                }.padding(14).card()
-            }.buttonStyle(.plain)
+        if !model.friends.isEmpty, let free = model.free {
+            FreeCard(free: free) { Task { model.free = try? await API.shared.free() } }
         }
     }
 
@@ -320,3 +310,105 @@ struct Wordmark: View {
     }
 }
 
+
+/// Free today: friends who said they're free, an "I'm in" for each, and your own line. Gone at midnight.
+struct FreeCard: View {
+    @Environment(AppModel.self) private var app
+    let free: Free
+    var reload: () -> Void
+    @State private var editing = false
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("FREE TODAY").font(.caption.weight(.bold)).tracking(1.4).foregroundStyle(Theme.calm).padding(.bottom, 6)
+            ForEach(free.circle) { f in
+                row {
+                    ZStack(alignment: .bottomTrailing) {
+                        Avatar(user: f.user, size: 42)
+                        Circle().fill(Theme.calm).frame(width: 11, height: 11).overlay(Circle().stroke(Theme.card, lineWidth: 2))
+                    }
+                } text: {
+                    Text(f.user.firstName).font(.body.weight(.semibold))
+                    Text(f.note).font(.subheadline)
+                    let others = f.going.filter { $0.id != app.me?.user.id }
+                    if !others.isEmpty { going(others, suffix: others.count == 1 ? "is in too" : "are in too") }
+                } trailing: {
+                    Button(f.imIn ? "You’re in ✓" : "I’m in") {
+                        Haptics.tap()
+                        Task {
+                            do {
+                                try await API.shared.joinFree(f.user.id, !f.imIn)
+                                if !f.imIn { app.show("\(f.user.firstName) will see you’re in. Text them to sort out the details.") }
+                                reload()
+                            } catch { app.show(error.localizedDescription) }
+                        }
+                    }
+                    .buttonStyle(f.imIn ? AnyButtonStyle(SecondaryButton(full: false, compact: true)) : AnyButtonStyle(PrimaryButton(full: false, compact: true)))
+                }
+                Divider()
+            }
+            if editing {
+                HStack(spacing: 8) {
+                    TextField("Free after 6 for a walk", text: $text).focused($focused).submitLabel(.send).onSubmit(save)
+                        .padding(.horizontal, 12).padding(.vertical, 10).background(Theme.paper, in: RoundedRectangle(cornerRadius: 12))
+                        .onChange(of: text) { _, v in if v.count > 80 { text = String(v.prefix(80)) } }
+                    Button("Share", action: save).font(.subheadline.weight(.semibold)).disabled(text.trimmingCharacters(in: .whitespaces).count < 2)
+                    Button("Cancel") { editing = false }.font(.subheadline).foregroundStyle(Theme.muted)
+                }.padding(.vertical, 10)
+            } else if let mine = free.mine {
+                row { Avatar(user: app.me?.user, size: 42) } text: {
+                    Text("You").font(.body.weight(.semibold))
+                    Text(mine.note).font(.subheadline)
+                    if mine.going.isEmpty { Text("Your circle sees this today, then it’s gone.").font(.caption).foregroundStyle(Theme.muted) }
+                    else { going(mine.going, suffix: mine.going.count == 1 ? "is in" : "are in") }
+                } trailing: {
+                    Menu {
+                        Button("Change what you said") { text = mine.note; editing = true; focused = true }
+                        Button("Not free any more", role: .destructive) { Task { try? await API.shared.clearFree(); reload() } }
+                    } label: { Image(systemName: "ellipsis").foregroundStyle(Theme.muted).frame(width: 36, height: 36) }
+                    .accessibilityLabel("Change or clear")
+                }
+            } else {
+                Button { text = ""; editing = true; focused = true } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "plus").foregroundStyle(Theme.calm).frame(width: 42, height: 42)
+                            .overlay(Circle().strokeBorder(Theme.calm.opacity(0.7), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3])))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(free.circle.isEmpty ? "Free today?" : "Free too? Say so").font(.body.weight(.semibold))
+                            Text("Tell your circle when, and what you’re up for").font(.caption).foregroundStyle(Theme.muted)
+                        }
+                        Spacer()
+                    }.padding(.vertical, 8)
+                }.buttonStyle(.plain)
+            }
+        }
+        .padding(16)
+        .card()
+    }
+
+    func save() {
+        let note = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard note.count >= 2 else { return }
+        Task {
+            do { try await API.shared.setFree(note); Haptics.success(); editing = false; reload() }
+            catch { app.show(error.localizedDescription) }
+        }
+    }
+
+    func going(_ users: [User], suffix: String) -> some View {
+        HStack(spacing: 6) {
+            HStack(spacing: -6) { ForEach(users.prefix(3)) { Avatar(user: $0, size: 20).overlay(Circle().stroke(Theme.card, lineWidth: 1.5)) } }
+            Text("\(users.map(\.firstName).formatted(.list(type: .and))) \(suffix)").font(.caption).foregroundStyle(Theme.muted)
+        }.padding(.top, 3)
+    }
+
+    func row<A: View, B: View, C: View>(@ViewBuilder avatar: () -> A, @ViewBuilder text: () -> B, @ViewBuilder trailing: () -> C) -> some View {
+        HStack(spacing: 12) {
+            avatar()
+            VStack(alignment: .leading, spacing: 1) { text() }.frame(maxWidth: .infinity, alignment: .leading)
+            trailing()
+        }.padding(.vertical, 9)
+    }
+}

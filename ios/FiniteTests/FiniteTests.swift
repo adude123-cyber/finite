@@ -41,12 +41,14 @@ final class DecodingTests: XCTestCase {
         XCTAssertNil(p.keptByMe)
     }
 
-    func testMeLettersAndInstead() throws {
-        let me = try decode(Me.self, #"{"downUntil":null,"lettersWaiting":1,"tagsWaiting":0,"user":{"id":1,"username":"you","displayName":"You"},"settings":{"deliveries":[0],"bedtime":{"start":1380,"end":360}},"postsToday":2,"postsPerDay":5}"#)
-        XCTAssertEqual(me.lettersWaiting, 1)
+    func testMeFreeTodayAndInstead() throws {
+        let me = try decode(Me.self, #"{"downUntil":null,"tagsWaiting":0,"user":{"id":1,"username":"you","displayName":"You"},"settings":{"deliveries":[0],"bedtime":{"start":1380,"end":360}},"postsToday":2,"postsPerDay":5}"#)
         XCTAssertEqual(me.settings?.bedtime?.start, 1380)
-        let l = try decode(Letters.self, #"{"inbox":[{"id":1,"text":"Hi","at":1,"deliversAt":2,"delivered":true,"user":{"id":2,"username":"maya","displayName":"Maya Okafor"},"unopened":true}],"sent":[]}"#)
-        XCTAssertEqual(l.inbox.first?.user.firstName, "Maya")
+        let f = try decode(Free.self, #"{"mine":{"note":"Lunch?","at":1,"going":[]},"circle":[{"user":{"id":2,"username":"maya","displayName":"Maya Okafor"},"note":"Free after 5 for a walk","at":2,"imIn":true,"going":[{"id":1,"username":"you","displayName":"You"}]}]}"#)
+        XCTAssertEqual(f.mine?.note, "Lunch?")
+        XCTAssertEqual(f.circle.first?.user.firstName, "Maya")
+        XCTAssertTrue(f.circle.first?.imIn ?? false)
+        XCTAssertNil(try decode(Free.self, #"{"mine":null,"circle":[]}"#).mine)
         let i = try decode(Instead.self, #"{"ideas":[{"id":"album","text":"Listen to a whole album","minutes":40,"kind":"rest","kindName":"Rest","link":{"label":"Open Spotify","url":"https://open.spotify.com/"}}],"mine":["Practice guitar"],"done":[],"plans":[]}"#)
         XCTAssertEqual(i.ideas.first?.link?.label, "Open Spotify")
         let s = try decode(DownSummary.self, #"{"minutes":42,"did":[{"text":"Walk","kind":"mine","minutes":null}]}"#)

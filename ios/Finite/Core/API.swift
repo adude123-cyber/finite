@@ -154,9 +154,10 @@ final class API: @unchecked Sendable {
     func instead() async throws -> Instead { try await get("/api/instead") }
     func didThis(_ idea: Idea) async throws { try await post("/api/instead/done", DoneBody(ideaId: idea.id, kind: idea.kind, minutes: idea.minutes, text: idea.text)) }
     func didThis(text: String) async throws { try await post("/api/instead/done", DoneBody(ideaId: nil, kind: "mine", minutes: nil, text: text)) }
-    func letters() async throws -> Letters { try await get("/api/letters") }
-    func openLetter(_ id: Int) async { try? await post("/api/letters/\(id)/open") }
-    func sendLetter(to: Int, text: String) async throws -> SentLetter { try await send("POST", "/api/letters", body: LetterBody(toId: to, text: text), as: SentLetter.self) }
+    func free() async throws -> Free { try await get("/api/free") }
+    func setFree(_ note: String) async throws { _ = try await send("PUT", "/api/free", body: ["note": note], as: Empty.self) }
+    func clearFree() async throws { try await delete("/api/free") }
+    func joinFree(_ userId: Int, _ on: Bool) async throws { try await post("/api/free/\(userId)/join", ["in": on]) }
     func phoneDown(minutes: Int) async throws { try await post("/api/me/phonedown", ["minutes": minutes]) }
     func endPhoneDown() async throws -> DownSummary { try await send("POST", "/api/me/phonedown/end", body: [String: String](), as: DownSummary.self) }
     func report(kind: String, id: Int, reason: String) async throws { try await post("/api/reports", ReportBody(kind: kind, id: id, reason: reason)) }
@@ -180,7 +181,6 @@ private struct Joined: Decodable { let user: User }
 private struct Created: Decodable { let id: Int }
 struct GridPosts: Decodable { let posts: [GridPost] }
 private struct DoneBody: Encodable { let ideaId: String?; let kind: String; let minutes: Int?; let text: String }
-private struct LetterBody: Encodable { let toId: Int; let text: String }
 private struct ReportBody: Encodable { let kind: String; let id: Int; let reason: String }
 
 /// Lets `send` take any Encodable body.

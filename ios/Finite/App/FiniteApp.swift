@@ -22,7 +22,7 @@ struct FiniteCommands: Commands {
             Button("Home") { model.section = .home }.keyboardShortcut("1")
             Button("New post") { model.section = .post }.keyboardShortcut("n")
             Button("You") { model.section = .you }.keyboardShortcut("2")
-            Button("Letters") { model.section = .letters }.keyboardShortcut("3")
+            Button("Circle") { model.section = .circle }.keyboardShortcut("3")
             Button("Instead") { model.section = .instead }.keyboardShortcut("4")
             Button("Search") { model.section = .search }.keyboardShortcut("f")
             Button("Settings") { model.section = .settings }.keyboardShortcut(",")
@@ -33,18 +33,18 @@ struct FiniteCommands: Commands {
 }
 
 enum Place: String, CaseIterable, Identifiable, Hashable {
-    case home, post, you, circle, letters, instead, search, settings
+    case home, post, you, circle, instead, search, settings
     var id: String { rawValue }
     var title: String {
         switch self {
         case .home: "Home"; case .post: "Post"; case .you: "You"; case .circle: "Circle"
-        case .letters: "Letters"; case .instead: "Instead"; case .search: "Search"; case .settings: "Settings"
+        case .instead: "Instead"; case .search: "Search"; case .settings: "Settings"
         }
     }
     var icon: String {
         switch self {
         case .home: "house"; case .post: "plus.app"; case .you: "person"; case .circle: "circle.dashed"
-        case .letters: "envelope"; case .instead: "leaf"; case .search: "magnifyingglass"; case .settings: "gearshape"
+        case .instead: "leaf"; case .search: "magnifyingglass"; case .settings: "gearshape"
         }
     }
 }
@@ -66,7 +66,7 @@ final class AppModel {
         }
         Task {
             #if DEBUG
-            // Debug builds only, for simulator screenshots: -finite.demoLogin user:password  -finite.place letters
+            // Debug builds only, for simulator screenshots: -finite.demoLogin user:password  -finite.place circle
             let d = UserDefaults.standard
             if let creds = d.string(forKey: "finite.demoLogin"), let i = creds.firstIndex(of: ":") {
                 try? await API.shared.login(username: String(creds[..<i]), password: String(creds[creds.index(after: i)...]))

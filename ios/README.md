@@ -12,7 +12,7 @@ a username and password (no email), keeps the login as a cookie, and talks to th
   "Ask your circle", tagging people in your circle. Photos are re-encoded on the phone, which drops their location.
 - **You, profiles, Circle:** your rotating QR code (changes every 30 seconds) and a camera scanner to add someone
   you're with. Search opens only with a delivery and never suggests anyone.
-- **Letters, Instead, Phone down, Settings**, and **Block other apps** with Screen Time.
+- **Free today** (tell your circle when you’re free; they tap “I’m in”), **Instead, Phone down, Settings**, and **Block other apps** with Screen Time.
 - **iPad:** a sidebar, a wider delivery with your day and your circle beside it when there's room, and keyboard
   shortcuts (⌘1 Home, ⌘N New post, ⌘F Search, ⌘R Refresh, ⌘, Settings).
 

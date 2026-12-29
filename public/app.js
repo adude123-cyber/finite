@@ -33,7 +33,7 @@ const ICONS = {
   comment: '<path d="M4.5 18.5l1.2-3.6A7.5 7.5 0 1 1 9 18.9z" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linejoin="round"/>',
   more: '<circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/>',
   keep: '<path d="M6.5 4.5h11v15.2l-5.5-4-5.5 4z" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linejoin="round"/>',
-  letter: '<rect x="3.5" y="6" width="17" height="12" rx="2.2" stroke="currentColor" stroke-width="1.8" fill="none"/><path d="m4.5 7.5 7.5 6 7.5-6" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linejoin="round"/>',
+  tag: '<path d="M3.8 12.6V5.2c0-.8.6-1.4 1.4-1.4h7.4l7.6 7.6a1.4 1.4 0 0 1 0 2l-6.4 6.4a1.4 1.4 0 0 1-2 0z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" fill="none"/><circle cx="8.6" cy="8.6" r="1.5" fill="currentColor"/>',
   moon: '<path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linejoin="round"/>',
   back: '<path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
 };
@@ -211,7 +211,6 @@ async function render() {
       case 'outside': view = b === 'sources' ? await SourcesPage() : await OutsidePage(); break;
       case 'save': view = await SaveSharedPage(new URLSearchParams(r.split('?')[1] || '')); break;
       case 'you': view = await YouPage(); break;
-      case 'letters': view = b === 'new' ? await LetterComposePage(new URLSearchParams(r.split('?')[1] || '')) : await LettersPage(); break;
       case 'keeps': view = await GridListPage('Keeps', '/api/me/keeps', 'Keep a post from your circle with the bookmark under it. Only you see your Keeps, and nobody is told.'); break;
       case 'archive': view = await GridListPage('Archive', '/api/me/archive', 'Posts you archive are hidden from everyone but you. Unarchive one from its ⋯ menu.'); break;
       case 'tags': view = await TagsPage(); break;
@@ -939,6 +938,64 @@ function asideCircle(friends) {
     friends.slice(0, 8).map((f) => h('a', { class: 'aside-person', href: `#/u/${encodeURIComponent(f.username)}` }, avatar(f, 32), h('span', {}, f.displayName))));
 }
 
+/** Free today: one line to your circle, for today only. No notifications: friends see it next time they open Finite. */
+function freeCard(free) {
+  const card = h('section', { class: 'free-card', 'aria-label': 'Free today' });
+  const names = (list) => list.map((u) => u.displayName.split(' ')[0]);
+  const joinedLine = (going, me) => {
+    const n = names(going);
+    if (!n.length) return null;
+    return h('span', { class: 'free-going' }, h('span', { class: 'free-faces', 'aria-hidden': 'true' }, going.slice(0, 3).map((u) => avatar(u, 20))),
+      me ? `${n.join(', ')} ${n.length === 1 ? 'is' : 'are'} in` : `${n.join(', ')} ${n.length === 1 ? 'is' : 'are'} in too`);
+  };
+  const draw = () => {
+    card.replaceChildren(h('div', { class: 'free-kicker' }, 'Free today'));
+    for (const x of free.circle) {
+      const btn = h('button', { class: `btn small${x.imIn ? '' : ' primary'}`, 'aria-pressed': String(x.imIn), onclick: async () => {
+        btn.disabled = true;
+        try {
+          await api('POST', `/api/free/${x.user.id}/join`, { in: !x.imIn });
+          x.imIn = !x.imIn; buzz(10);
+          if (x.imIn) toast(`${x.user.displayName.split(' ')[0]} will see you’re in. Text them to sort out the details.`);
+          free = await api('GET', '/api/free'); draw();
+        } catch (e) { toast(e.message); btn.disabled = false; }
+      } }, x.imIn ? 'You’re in ✓' : 'I’m in');
+      const others = x.going.filter((g) => g.id !== state.me?.user?.id);
+      card.append(h('div', { class: 'free-row' },
+        h('a', { href: `#/u/${encodeURIComponent(x.user.username)}`, class: 'free-av' }, avatar(x.user, 40)),
+        h('div', { class: 'free-text' }, h('b', {}, x.user.displayName.split(' ')[0]), h('span', { class: 'free-note' }, x.note), joinedLine(others, false)),
+        btn));
+    }
+    if (free.mine) {
+      card.append(h('div', { class: 'free-row mine' },
+        avatar(state.me?.user, 40),
+        h('div', { class: 'free-text' }, h('b', {}, 'You'), h('span', { class: 'free-note' }, free.mine.note),
+          joinedLine(free.mine.going, true) || h('span', { class: 'hint' }, 'Your circle sees this today, then it’s gone.')),
+        h('button', { class: 'btn small ghost', 'aria-label': 'Change or clear', onclick: () => sheet('Free today', [
+          { label: 'Change what you said', onclick: () => edit(free.mine.note) },
+          { label: 'Not free any more', danger: true, onclick: async () => { await api('DELETE', '/api/free'); free = await api('GET', '/api/free'); draw(); } }]) }, icon('more'))));
+    } else {
+      card.append(h('button', { class: 'free-ask', onclick: () => edit('') }, h('span', { class: 'free-plus', 'aria-hidden': 'true' }, '+'),
+        h('span', {}, h('b', {}, free.circle.length ? 'Free too? Say so' : 'Free today?'), h('span', { class: 'hint' }, 'Tell your circle when, and what you’re up for'))));
+    }
+  };
+  const edit = (val) => {
+    const input = h('input', { type: 'text', maxLength: 80, value: val, placeholder: 'Free after 6 for a walk', 'aria-label': 'When are you free, and for what?' });
+    const go = async (e) => {
+      e?.preventDefault();
+      try { await api('PUT', '/api/free', { note: input.value }); buzz(10); free = await api('GET', '/api/free'); draw(); }
+      catch (x) { toast(x.message); }
+    };
+    const form = h('form', { class: 'free-edit', onsubmit: go }, input, h('button', { class: 'btn small primary', type: 'submit' }, 'Share'),
+      h('button', { class: 'btn small ghost', type: 'button', onclick: draw }, 'Cancel'));
+    const ask = card.querySelector('.free-ask, .free-row.mine');
+    ask ? ask.replaceWith(form) : card.append(form);
+    input.focus();
+  };
+  draw();
+  return card;
+}
+
 function circleRow(friends, items, me) {
   const firstPost = new Map();
   for (const it of items) if (it.post && it.kind !== 'memory' && !firstPost.has(it.post.author.username)) firstPost.set(it.post.author.username, it.post.id);
@@ -1002,25 +1059,23 @@ function deliveryItems(f, list) {
 
 /** Home: your circle, then this hour's delivery. Read as long as you like; once you leave, it waits for the next one. */
 async function HomePage() {
-  const [f, friends, me, t, ins] = await Promise.all([api('GET', '/api/feed'), api('GET', '/api/friends').catch(() => []), api('GET', '/api/me'),
-    api('GET', '/api/today').catch(() => null), api('GET', '/api/instead').catch(() => null)]);
+  const [f, friends, me, t, ins, free] = await Promise.all([api('GET', '/api/feed'), api('GET', '/api/friends').catch(() => []), api('GET', '/api/me'),
+    api('GET', '/api/today').catch(() => null), api('GET', '/api/instead').catch(() => null), api('GET', '/api/free').catch(() => null)]);
   state.me = me;
   setAmbience(t);
   if (f.state === 'down') return PhoneDownLock(f.downUntil);
   const page = h('div', { class: 'home-page' }, topbar(null, { right: h('div', { class: 'row', style: { gap: '4px', flexWrap: 'nowrap' } },
     f.testMode ? h('span', { class: 'pill', title: 'No deliveries: posts show right away' }, 'Test mode') : null,
     h('a', { class: 'icon-btn', href: '#/down', 'aria-label': 'Put your phone down' }, icon('moon')),
-    h('a', { class: `icon-btn${me.lettersWaiting ? ' has-dot' : ''}`, href: '#/letters', 'aria-label': me.lettersWaiting ? 'Letters: a new one is here' : 'Letters' }, icon('letter')),
     h('a', { class: 'icon-btn', href: '#/search', 'aria-label': 'Search people and accounts' }, icon('search'))) }));
   const list = h('div', { class: 'feed' });
   // Wide screens: the full Today card and your circle sit beside the feed instead of above it.
   const aside = h('aside', { class: 'home-aside', 'aria-label': 'Today' }, TodayCard(t), asideCircle(friends));
   page.append(h('div', { class: 'home-grid' }, list, aside));
-  if (me.lettersWaiting) list.append(h('a', { class: 'letter-notice', href: '#/letters' }, h('span', { class: 'env', 'aria-hidden': 'true' }, icon('letter')),
-    h('span', {}, h('b', {}, me.lettersWaiting === 1 ? 'A letter came this morning' : `${me.lettersWaiting} letters came this morning`), h('span', { class: 'hint' }, 'Open it when you have a quiet minute'))));
   if (me.tagsWaiting) list.append(h('a', { class: 'notice', href: '#/tags' }, `You were tagged in ${me.tagsWaiting === 1 ? 'a post' : `${me.tagsWaiting} posts`}. Show on your profile?`));
   if (me.toConfirm) list.append(h('a', { class: 'notice', href: '#/circle' }, `${me.toConfirm} ${me.toConfirm === 1 ? 'person is' : 'people are'} waiting for you to confirm they’re in your circle →`));
   list.append(circleRow(friends, f.items, me));
+  if (free && friends.length) list.append(freeCard(free));
   const line = todayLine(t);
   if (line) list.append(h('div', { class: 'today-line-slot' }, line));
 
@@ -1620,7 +1675,6 @@ async function ProfilePage(username, self) {
   } else if (rel === 'circle') {
     put(body, h('div', { class: 'row', style: { marginBottom: '8px' } },
       h('a', { class: 'btn small primary', href: `#/instead?with=${encodeURIComponent(u.displayName.split(' ')[0])}` }, `Make a plan with ${u.displayName.split(' ')[0]}`),
-      h('a', { class: 'btn small', href: `#/letters/new?to=${encodeURIComponent(u.username)}` }, 'Write a letter'),
       data.hasYear ? h('a', { class: 'btn small', href: `#/year/${encodeURIComponent(u.username)}` }, 'Their year') : null),
       h('p', { class: 'hint' }, 'In your circle: all their posts, any time, and you can comment. Seeing each other is better.'));
   } else {
@@ -1738,7 +1792,7 @@ async function commentsBox(p) {
   return [h('section', { class: 'comments', 'aria-label': 'Comments' }, h('h2', { class: 'c-title' }, 'Comments'), bar, list)];
 }
 
-// ---------- 2.1: letters, keeps, archive, tags, a year in photos, phone down ----------
+// ---------- 2.1: keeps, archive, tags, a year in photos, phone down ----------
 
 /** A grid of posts; questions show as words. */
 function postGrid(posts) {
@@ -1766,56 +1820,6 @@ async function TagsPage() {
       h('button', { class: 'btn primary', onclick: async () => { await api('POST', `/api/tags/${p.id}`, { show: true }); toast('Shown on your profile.'); render(); } }, 'Show it'),
       h('button', { class: 'btn ghost', onclick: async () => { await api('POST', `/api/tags/${p.id}`, { show: false }); toast('Hidden. Nobody is told.'); render(); } }, 'Not on my profile')));
   }
-  return page;
-}
-
-async function LettersPage() {
-  const d = await api('GET', '/api/letters');
-  const page = h('div', {}, topbar('Letters', { back: '/', right: h('a', { class: 'btn small primary', href: '#/letters/new' }, 'Write') }));
-  const body = h('div', { class: 'page letters-page' });
-  page.append(body);
-  put(body, h('p', { class: 'muted' }, 'Slow letters to people in your circle. Each arrives at 8 the next morning. No typing dots, no read receipts.'));
-  const open = async (l) => {
-    if (l.unopened) api('POST', `/api/letters/${l.id}/open`).catch(() => {});
-    const close = () => bg.remove();
-    const bg = h('div', { class: 'sheet-bg', onclick: (e) => { if (e.target === bg) close(); } },
-      h('div', { class: 'sheet letter-sheet', role: 'dialog', 'aria-label': `Letter from ${l.user.displayName}` }, h('div', { class: 'grabber' }),
-        h('div', { class: 'letter-paper' }, h('div', { class: 'letter-from' }, avatar(l.user, 36), h('div', {}, h('b', {}, l.user.displayName), h('div', { class: 'hint' }, new Date(l.at).toLocaleString([], { weekday: 'long', hour: 'numeric', minute: '2-digit' })))),
-          h('p', { class: 'letter-text' }, l.text)),
-        h('div', { class: 'row' }, h('a', { class: 'btn primary', href: `#/letters/new?to=${encodeURIComponent(l.user.username)}`, onclick: close }, 'Write back'), h('button', { class: 'btn ghost', onclick: () => { close(); render(); } }, 'Close'))));
-    document.body.append(bg); dragToClose(bg);
-  };
-  put(body, h('h2', { class: 'in-h' }, 'For you'),
-    d.inbox.length ? h('ul', { class: 'letter-list' }, d.inbox.map((l) => h('li', {}, h('button', { class: `letter-row${l.unopened ? ' new' : ''}`, onclick: () => open(l) },
-      h('span', { class: 'env', 'aria-hidden': 'true' }, icon('letter')), avatar(l.user, 34),
-      h('span', { class: 'lr-text' }, h('b', {}, l.user.displayName), h('span', { class: 'hint' }, l.unopened ? 'New · ' + ago(l.deliversAt) : l.text.slice(0, 60))))))) :
-      h('p', { class: 'muted' }, 'No letters yet. Write one: it’s a nice thing to wake up to.'));
-  if (d.sent.length) put(body, h('h2', { class: 'in-h' }, 'Sent'), h('ul', { class: 'letter-list sent' }, d.sent.map((l) => h('li', {}, h('div', { class: 'letter-row' },
-    avatar(l.user, 30), h('span', { class: 'lr-text' }, h('b', {}, `To ${l.user.displayName}`), h('span', { class: 'hint' }, l.delivered ? `Arrived ${new Date(l.deliversAt).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}` : `Arrives ${new Date(l.deliversAt).toLocaleString([], { weekday: 'long', hour: 'numeric' })}`)))))));
-  return page;
-}
-
-async function LetterComposePage(params) {
-  const friends = await api('GET', '/api/friends');
-  const page = h('div', {}, topbar('Write a letter', { back: '/letters' }));
-  const body = h('div', { class: 'page' });
-  page.append(body);
-  if (!friends.length) { put(body, h('p', { class: 'muted' }, 'Letters go to people in your circle. Add someone in person first.'), h('a', { class: 'btn', href: '#/circle' }, 'Your circle')); return page; }
-  let to = friends.find((f) => f.username === params.get('to'))?.id || null;
-  const who = h('div', { class: 'tag-chips letter-to', role: 'radiogroup', 'aria-label': 'To' }, friends.map((f) => h('button', { type: 'button', class: 'tag-chip', role: 'radio', 'aria-pressed': String(f.id === to), onclick: (e) => {
-    to = f.id; who.querySelectorAll('.tag-chip').forEach((b) => b.setAttribute('aria-pressed', String(b === e.currentTarget))); check();
-  } }, avatar(f, 22), f.displayName.split(' ')[0])));
-  const text = h('textarea', { class: 'letter-input', rows: 10, maxLength: 2000, placeholder: 'Dear…', 'aria-label': 'Your letter' });
-  const send = h('button', { class: 'btn primary block', disabled: true }, 'Send for tomorrow morning');
-  const check = () => { send.disabled = !to || text.value.trim().length < 2; };
-  text.addEventListener('input', check);
-  send.onclick = async () => {
-    send.disabled = true;
-    try { const r = await api('POST', '/api/letters', { toId: to, text: text.value }); toast(`Sealed. It arrives ${new Date(r.deliversAt).toLocaleString([], { weekday: 'long', hour: 'numeric' })}.`); go('/letters'); }
-    catch (e) { toast(e.message); check(); }
-  };
-  put(body, h('label', { class: 'tiny' }, 'To'), who, h('div', { class: 'letter-paper editable' }, text), h('p', { class: 'hint' }, 'One letter a day to each person. They’ll get it at 8 the next morning, their time.'), send);
-  setTimeout(() => (to ? text : who).focus?.(), 60);
   return page;
 }
 
@@ -2085,9 +2089,9 @@ async function YouPage() {
       h('a', { href: '#/circle', class: 'add' }, h('span', { class: 'add-ring' }, '+'), h('span', {}, 'Add')))
       : h('a', { class: 'you-empty', href: '#/circle' }, 'Your circle is the people you actually know. Next time you’re together, show them your code →')));
 
-  // Your things: letters, keeps, archive, a year in photos
+  // Your things: tags, keeps, archive, a year in photos
   put(body, h('div', { class: 'you-links' },
-    h('a', { href: '#/letters', class: me.lettersWaiting ? 'has-dot' : '' }, icon('letter'), h('span', {}, 'Letters')),
+    h('a', { href: '#/tags', class: me.tagsWaiting ? 'has-dot' : '' }, icon('tag'), h('span', {}, 'Tagged')),
     h('a', { href: '#/keeps' }, icon('keep'), h('span', {}, 'Keeps')),
     h('a', { href: `#/year/${encodeURIComponent(me.user.username)}` }, h('span', { class: 'yr' }, String(new Date().getFullYear()).slice(2)), h('span', {}, 'Your year')),
     h('a', { href: '#/archive' }, icon('more'), h('span', {}, 'Archive'))));
@@ -2852,7 +2856,7 @@ function LegalPage(which) {
     h('h1', {}, 'Privacy policy'), h('p', { class: 'muted' }, 'Finite 1.0 · Short version: we keep what the app needs to work, nothing to sell, and no tracking.'),
     sec('What Finite stores',
       'Your account: name, username, a scrambled (hashed) password, optional bio, optional birthday (month and day only) and your time zone.',
-      'What you share: your photos and captions, likes, comments, who is in your circle, who you follow and who follows you, groups and shared albums, plans and things you did instead, letters you write and receive, posts you keep (only you see these), tags and whether you said yes, the photos you pick for Your year, and when you put your phone down.',
+      'What you share: your photos and captions, likes, comments, who is in your circle, who you follow and who follows you, groups and shared albums, plans and things you did instead, when you say you’re free today and who’s in, posts you keep (only you see these), tags and whether you said yes, the photos you pick for Your year, and when you put your phone down.',
       'To run deliveries: which posts you have seen, when each delivery session started and ended, and how many minutes a day you spend in Finite (shown only to you, in Your week).',
       'Your settings: bedtime, Today card choices (a town name for weather, calendar links you add, which apps you prefer) and the accounts on other platforms you follow through Finite.'),
     sec('What Finite does not collect',
@@ -2862,7 +2866,7 @@ function LegalPage(which) {
     sec('Other services Finite talks to',
       'Weather comes from Open-Meteo using the town you typed. Calendar links you add are read by Finite’s server. Public accounts you follow on Instagram, Bluesky, Mastodon, Tumblr, Flickr or a blog are fetched by Finite’s server from what those sites publish for everyone, and their pictures are cached there, so your phone never contacts them. Finite isn’t affiliated with any of them.'),
     sec('Keeping and deleting',
-      'Your data stays until you delete it. Deleting a post removes it and its photos. Settings → Delete account removes your account, posts, photos, comments, likes, follows, letters, keeps, tags and settings straight away. The app keeps a copy of what you’ve already seen on your device for reading offline; logging out clears it. Login sessions expire after 90 days.'),
+      'Your data stays until you delete it. Deleting a post removes it and its photos. Settings → Delete account removes your account, posts, photos, comments, likes, follows, keeps, tags and settings straight away. The app keeps a copy of what you’ve already seen on your device for reading offline; logging out clears it. Login sessions expire after 90 days.'),
     sec('Safety',
       'You can report a post, comment or person, and block anyone. Reports go to the people who run this Finite server, who can remove content that breaks the Terms.'),
     sec('Changes', 'If this policy changes, the new version appears here with the app update.'),

@@ -154,7 +154,6 @@ struct FiniteDestinations: ViewModifier {
             .navigationDestination(for: ProfileRoute.self) { ProfileView(username: $0.username) }
             .navigationDestination(for: Place.self) { place in
                 switch place {
-                case .letters: LettersView()
                 case .instead: InsteadView()
                 case .circle: CircleView()
                 case .search: SearchView()

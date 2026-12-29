@@ -19,7 +19,6 @@ struct SettingsView: View {
                 }
                 Section("People") {
                     NavigationLink(value: Place.circle) { LabeledContent("Your circle", value: "\(me.circleSize ?? 0) of \(me.circleMax ?? 150)") }
-                    NavigationLink(value: Place.letters) { Text("Letters") }
                     NavigationLink(value: Place.search) { Text("Find people") }
                 }
                 Section {

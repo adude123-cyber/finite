@@ -38,7 +38,7 @@ Fresh start: `rm -rf data && npm start`, then open the site; the first account b
 ## iPhone and iPad app
 
 `ios/` holds a native SwiftUI app for iPhone and iPad that uses this same server: Home and deliveries, posts and
-comments, the composer with crop, Circle with the rotating QR code and a camera scanner, Letters, Instead, Phone down,
+comments, the composer with crop, Circle with the rotating QR code and a camera scanner, Free today, Instead, Phone down,
 Settings and Screen Time blocking. See [ios/README.md](ios/README.md) to build and test it with Xcode.
 
 ## Hosting

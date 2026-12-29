@@ -970,7 +970,6 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     const n = now();
     return {
       downUntil: isDown(u) ? new Date(u.down_until).toISOString() : null,
-      lettersWaiting: q('SELECT COUNT(*) AS n FROM letters WHERE to_id = ? AND deliver_at <= ? AND opened_at IS NULL').get(u.id, ms()).n,
       tagsWaiting: q("SELECT COUNT(*) AS n FROM post_tags t JOIN posts p ON p.id = t.post_id WHERE t.user_id = ? AND t.status = 'pending' AND p.archived_at IS NULL").get(u.id).n,
       user: { ...userDTO(u, u.id), tz: u.tz, isAdmin: !!u.is_admin },
       settings, pending,
@@ -1210,34 +1209,51 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       .filter((p) => canSee(u.id, p)).map((p) => gridItem(p, u.id, true)),
   }));
 
-  // ---------- slow letters: to one person in your circle, delivered the next morning ----------
-  const LETTER_HOUR = 8 * 60;
-  route('POST', '/api/letters', async ({ req, u }) => {
+  // ---------- free today: tell your circle when you're free, and see who's in ----------
+  // One line, today only (it's gone at midnight, your time). Circle only. Nobody is notified: it shows on Home,
+  // so the next time a friend opens Finite they can say "I'm in" and you go do the thing.
+  const freeRow = (uid) => {
+    const o = userById(uid);
+    const r = o && q('SELECT * FROM free_today WHERE user_id = ?').get(uid);
+    return r && r.local_day === today(o) ? r : null;
+  };
+  route('PUT', '/api/free', async ({ req, u }) => {
     const b = await json(req);
-    const to = userById(Number(b.toId));
-    if (!to || !isFriend(u.id, to.id) || blockedEither(u.id, to.id)) throw bad('Letters go to people in your circle.');
-    const text = str(b.text, 2000, 'Letter');
-    if (text.trim().length < 2) throw bad('Write a few words.');
-    if (q('SELECT COUNT(*) AS n FROM letters WHERE from_id = ? AND to_id = ? AND created_at > ?').get(u.id, to.id, ms() - 20 * 3600_000).n >= 1) {
-      throw new HttpError(429, `You’ve written to ${to.display_name} today. Letters are slow on purpose; write again tomorrow.`);
-    }
-    const deliverAt = R.zoned(R.addDays(R.today(now(), to.tz), 1), LETTER_HOUR, to.tz).getTime();
-    q('INSERT INTO letters (from_id, to_id, text, created_at, deliver_at) VALUES (?, ?, ?, ?, ?)').run(u.id, to.id, text, ms(), deliverAt);
-    return { deliversAt: new Date(deliverAt).toISOString() };
-  });
-  route('GET', '/api/letters', ({ u }) => {
-    const t = ms();
-    const dto = (l, other) => ({ id: l.id, text: l.text, at: l.created_at, deliversAt: l.deliver_at, delivered: l.deliver_at <= t, user: userDTO(userById(other), u.id) });
-    return {
-      inbox: q('SELECT * FROM letters WHERE to_id = ? AND deliver_at <= ? ORDER BY deliver_at DESC LIMIT 200').all(u.id, t)
-        .filter((l) => !blockedEither(u.id, l.from_id)).map((l) => ({ ...dto(l, l.from_id), unopened: !l.opened_at })),
-      // What you sent: when it arrives, never whether it was read.
-      sent: q('SELECT * FROM letters WHERE from_id = ? ORDER BY created_at DESC LIMIT 100').all(u.id).map((l) => dto(l, l.to_id)),
-    };
-  });
-  route('POST', '/api/letters/:id/open', ({ u, params }) => {
-    q('UPDATE letters SET opened_at = COALESCE(opened_at, ?) WHERE id = ? AND to_id = ? AND deliver_at <= ?').run(ms(), Number(params.id), u.id, ms());
+    const note = str(b.note, 80, 'Note').trim();
+    if (note.length < 2) throw bad('Say when, or what you’re up for.');
+    const prev = freeRow(u.id);
+    q('INSERT INTO free_today (user_id, local_day, note, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET local_day = excluded.local_day, note = excluded.note, created_at = excluded.created_at')
+      .run(u.id, today(u), note, prev ? prev.created_at : ms());
+    if (!prev) q('DELETE FROM free_joins WHERE owner_id = ?').run(u.id); // a new day starts with nobody in yet
     return { ok: true };
+  });
+  route('DELETE', '/api/free', ({ u }) => {
+    q('DELETE FROM free_today WHERE user_id = ?').run(u.id);
+    q('DELETE FROM free_joins WHERE owner_id = ?').run(u.id);
+    return { ok: true };
+  });
+  route('GET', '/api/free', ({ u }) => {
+    const ins = (ownerId, day) => q('SELECT user_id FROM free_joins WHERE owner_id = ? AND local_day = ? ORDER BY created_at').all(ownerId, day)
+      .filter((j) => isFriend(u.id, j.user_id) || j.user_id === u.id).map((j) => userDTO(userById(j.user_id), u.id));
+    const mineRow = freeRow(u.id);
+    const circle = q('SELECT friend_id FROM friendships WHERE user_id = ?').all(u.id)
+      .filter((f) => !blockedEither(u.id, f.friend_id))
+      .map((f) => ({ f, r: freeRow(f.friend_id) })).filter((x) => x.r)
+      .sort((a, b) => b.r.created_at - a.r.created_at)
+      .map(({ f, r }) => {
+        const going = ins(f.friend_id, r.local_day);
+        return { user: userDTO(userById(f.friend_id), u.id), note: r.note, at: r.created_at, imIn: going.some((g) => g.id === u.id), going };
+      });
+    return { mine: mineRow ? { note: mineRow.note, at: mineRow.created_at, going: ins(u.id, mineRow.local_day) } : null, circle };
+  });
+  route('POST', '/api/free/:userId/join', async ({ req, u, params }) => {
+    const b = await json(req);
+    const owner = Number(params.userId);
+    const r = freeRow(owner);
+    if (!r || owner === u.id || !isFriend(u.id, owner) || blockedEither(u.id, owner)) throw new HttpError(404, 'They’re not free today any more.');
+    if (b.in === false) q('DELETE FROM free_joins WHERE owner_id = ? AND user_id = ?').run(owner, u.id);
+    else q('INSERT OR IGNORE INTO free_joins (owner_id, user_id, local_day, created_at) VALUES (?, ?, ?, ?)').run(owner, u.id, r.local_day, ms());
+    return { in: b.in !== false };
   });
 
   // ---------- phone down: Finite closes itself for a while ----------

@@ -18,7 +18,6 @@ struct ProfileView: View {
     @State private var profile: Profile?
     @State private var error: String?
     @State private var reporting = false
-    @State private var writing = false
 
     var body: some View {
         ScrollView {
@@ -39,7 +38,6 @@ struct ProfileView: View {
             }
         }
         .sheet(isPresented: $reporting) { if let p = profile { ReportSheet(kind: "user", id: p.user.id, user: p.user).presentationDetents([.medium]) } }
-        .sheet(isPresented: $writing) { if let p = profile { NavigationStack { LetterComposeView(to: p.user) }.presentationDragIndicator(.visible) } }
         .task(id: app.refreshToken) { await load() }
         .refreshable { await load(); await app.refreshMe() }
     }
@@ -67,7 +65,6 @@ struct ProfileView: View {
         } else if p.relation == "circle" {
             HStack(spacing: 10) {
                 NavigationLink(value: Place.instead) { Text("Make a plan") }.buttonStyle(PrimaryButton())
-                Button("Write a letter") { writing = true }.buttonStyle(SecondaryButton())
             }
             Text("In your circle: all their posts, any time, and you can comment. Seeing each other is better.").font(.footnote).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
         } else {
@@ -87,7 +84,7 @@ struct ProfileView: View {
 
     var youLinks: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
-            link("Letters", "envelope", Place.letters, dot: (app.me?.lettersWaiting ?? 0) > 0)
+            link("Circle", "circle.dashed", Place.circle)
             link("Instead", "leaf", Place.instead)
             link("Search", "magnifyingglass", Place.search)
         }

@@ -47,11 +47,12 @@ extension View {
 /// Black pill, the primary action everywhere.
 struct PrimaryButton: ButtonStyle {
     var full = true
+    var compact = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.body.weight(.semibold))
+            .font(compact ? .subheadline.weight(.semibold) : .body.weight(.semibold))
             .frame(maxWidth: full ? .infinity : nil)
-            .padding(.vertical, 14).padding(.horizontal, 22)
+            .padding(.vertical, compact ? 8 : 14).padding(.horizontal, compact ? 14 : 22)
             .foregroundStyle(Theme.paper)
             .background(Theme.ink, in: Capsule())
             .opacity(configuration.isPressed ? 0.75 : 1)
@@ -61,11 +62,12 @@ struct PrimaryButton: ButtonStyle {
 }
 struct SecondaryButton: ButtonStyle {
     var full = true
+    var compact = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.body.weight(.semibold))
+            .font(compact ? .subheadline.weight(.semibold) : .body.weight(.semibold))
             .frame(maxWidth: full ? .infinity : nil)
-            .padding(.vertical, 12).padding(.horizontal, 18)
+            .padding(.vertical, compact ? 8 : 12).padding(.horizontal, compact ? 14 : 18)
             .foregroundStyle(Theme.ink)
             .background(Theme.card, in: Capsule())
             .overlay(Capsule().strokeBorder(Theme.line))

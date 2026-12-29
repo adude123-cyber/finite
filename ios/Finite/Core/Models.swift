@@ -20,7 +20,6 @@ struct User: Codable, Identifiable, Hashable {
 struct Me: Decodable {
     let user: User
     var downUntil: String?
-    var lettersWaiting: Int?
     var tagsWaiting: Int?
     var postsToday: Int?
     var postsPerDay: Int?
@@ -260,18 +259,20 @@ struct Instead: Decodable {
     var shufflesLeft: Int?
 }
 
-struct Letter: Decodable, Identifiable {
-    let id: Int
-    let text: String
-    let at: Double
-    let deliversAt: Double
-    var delivered: Bool?
-    let user: User
-    var unopened: Bool?
+/// Free today: one line to your circle, for today only.
+struct Free: Decodable {
+    struct Mine: Decodable { let note: String; var at: Double?; var going: [User] }
+    struct Friend: Decodable, Identifiable {
+        let user: User
+        let note: String
+        var at: Double?
+        var imIn: Bool
+        var going: [User]
+        var id: Int { user.id }
+    }
+    var mine: Mine?
+    var circle: [Friend]
 }
-
-struct Letters: Decodable { var inbox: [Letter]; var sent: [Letter] }
-struct SentLetter: Decodable { let deliversAt: Double }
 
 struct DownSummary: Decodable {
     let minutes: Int

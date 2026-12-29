@@ -349,7 +349,7 @@ export function open(dataDir) {
   }
   if (!cols('invites').includes('confirm')) db.exec('ALTER TABLE invites ADD COLUMN confirm INTEGER NOT NULL DEFAULT 1');
   if (!cols('instead_done').includes('post_id')) db.exec('ALTER TABLE instead_done ADD COLUMN post_id INTEGER REFERENCES posts(id) ON DELETE SET NULL');
-  // Finite 2.1: archive, question posts, tags, keeps, letters, phone down, a year in photos.
+  // Finite 2.1: archive, question posts, tags, keeps, free today, phone down, a year in photos.
   if (!cols('posts').includes('archived_at')) db.exec('ALTER TABLE posts ADD COLUMN archived_at INTEGER');
   if (!cols('posts').includes('kind')) db.exec("ALTER TABLE posts ADD COLUMN kind TEXT NOT NULL DEFAULT 'photo'");
   if (!cols('users').includes('down_until')) db.exec('ALTER TABLE users ADD COLUMN down_until INTEGER');
@@ -369,16 +369,21 @@ export function open(dataDir) {
       created_at INTEGER NOT NULL,
       PRIMARY KEY (user_id, post_id)
     );
-    CREATE TABLE IF NOT EXISTS letters (
-      id INTEGER PRIMARY KEY,
-      from_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      to_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      text TEXT NOT NULL,
-      created_at INTEGER NOT NULL,
-      deliver_at INTEGER NOT NULL,   -- the next morning, the recipient's time
-      opened_at INTEGER              -- only the recipient sees this; never sent back as a read receipt
+    -- Free today: one line to your circle, for today only. Letters (2.1) were retired in favour of this.
+    DROP TABLE IF EXISTS letters;
+    CREATE TABLE IF NOT EXISTS free_today (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      local_day TEXT NOT NULL,
+      note TEXT NOT NULL,
+      created_at INTEGER NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS letters_to ON letters (to_id, deliver_at);
+    CREATE TABLE IF NOT EXISTS free_joins (
+      owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      local_day TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (owner_id, user_id)
+    );
     CREATE TABLE IF NOT EXISTS year_picks (
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       year INTEGER NOT NULL, month INTEGER NOT NULL,

@@ -1,4 +1,4 @@
-// Finite 2.1: edit and archive, tags with consent, keeps, questions for your circle, slow letters,
+// Finite 2.1: edit and archive, tags with consent, keeps, questions for your circle, free today,
 // phone down, and a year in photos.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -116,23 +116,38 @@ test('ask your circle: words-only questions, circle only, answered in comments',
   assert.equal((await ana.del(`/api/posts/${r.body.id}`)).status, 200, 'a words-only post can be deleted');
 });
 
-test('slow letters: circle only, one a day to each person, delivered the next morning, no read receipts', async () => {
-  const benId = await id(ben);
-  assert.equal((await ana.post('/api/letters', { toId: await id(cy), text: 'hi there' })).status, 400);
-  const w = await ana.post('/api/letters', { toId: benId, text: 'Thinking of you. Coffee soon?' });
-  assert.equal(w.status, 200);
-  assert.equal((await ana.post('/api/letters', { toId: benId, text: 'again' })).status, 429);
-  assert.equal(new Date(w.body.deliversAt).toLocaleString('en-US', { timeZone: tz, hour: 'numeric', hour12: false }).replace(/^0/, ''), '8');
-  assert.equal((await ben.get('/api/letters')).body.inbox.length, 0, 'not yet');
-  clock = Date.parse(w.body.deliversAt) + 1000;
-  const inbox = (await ben.get('/api/letters')).body.inbox;
-  assert.equal(inbox.length, 1);
-  assert.equal((await ben.get('/api/me')).body.lettersWaiting, 1);
-  await ben.post(`/api/letters/${inbox[0].id}/open`);
-  assert.equal((await ben.get('/api/me')).body.lettersWaiting, 0);
-  const sent = (await ana.get('/api/letters')).body.sent[0];
-  assert.equal(sent.delivered, true);
-  assert.equal('unopened' in sent || 'openedAt' in sent, false, 'the sender never learns if it was read');
+test('free today: circle only, today only, and friends can say they\'re in', async () => {
+  const anaId = await id(ana);
+  assert.equal((await ana.put('/api/free', { note: 'x' })).status, 400);
+  assert.equal((await ana.put('/api/free', { note: 'Free after 6 for a walk' })).status, 200);
+  const mine = (await ana.get('/api/free')).body.mine;
+  assert.equal(mine.note, 'Free after 6 for a walk');
+  assert.deepEqual(mine.going, []);
+  // Ben is in Ana's circle and sees it; Cy isn't, and doesn't.
+  const seen = (await ben.get('/api/free')).body.circle;
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].user.id, anaId);
+  assert.equal(seen[0].imIn, false);
+  assert.equal((await cy.get('/api/free')).body.circle.length, 0);
+  assert.equal((await cy.post(`/api/free/${anaId}/join`)).status, 404);
+  assert.equal((await ben.post(`/api/free/${anaId}/join`)).status, 200);
+  assert.equal((await ben.get('/api/free')).body.circle[0].imIn, true);
+  assert.equal((await ana.get('/api/free')).body.mine.going[0].id, await id(ben));
+  assert.equal((await ben.post(`/api/free/${anaId}/join`, { in: false })).status, 200);
+  assert.deepEqual((await ana.get('/api/free')).body.mine.going, []);
+  // It's gone the next day.
+  await ben.post(`/api/free/${anaId}/join`);
+  const saved = clock;
+  clock += 24 * 3600_000;
+  assert.equal((await ana.get('/api/free')).body.mine, null);
+  assert.equal((await ben.get('/api/free')).body.circle.length, 0);
+  // Saying it again on a new day starts with nobody in.
+  await ana.put('/api/free', { note: 'Lunch?' });
+  assert.deepEqual((await ana.get('/api/free')).body.mine.going, []);
+  assert.equal((await ana.del('/api/free')).status, 200);
+  assert.equal((await ana.get('/api/free')).body.mine, null);
+  clock = saved;
+  assert.equal('lettersWaiting' in (await ana.get('/api/me')).body, false);
 });
 
 test('phone down: the feed and posting close until the timer ends; then a summary', async () => {

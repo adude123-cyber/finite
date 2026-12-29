@@ -43,7 +43,7 @@ struct TabLayout: View {
         #endif
     }
     @State private var homePath = NavigationPath()
-    /// Letters, Circle, Instead and Search open inside Home on iPhone.
+    /// Circle, Instead and Search open inside Home on iPhone.
     private func openInHome(_ s: Place) {
         guard ![.home, .post, .you, .settings].contains(s) else { return }
         homePath = NavigationPath([s])
@@ -68,10 +68,7 @@ struct SidebarLayout: View {
                     ForEach([Place.home, .post, .you]) { s in Label(s.title, systemImage: s.icon).tag(s) }
                 }
                 Section("Your people") {
-                    ForEach([Place.circle, .letters, .search]) { s in
-                        Label(s.title, systemImage: s.icon).tag(s)
-                            .badge(s == .letters && (model.me?.lettersWaiting ?? 0) > 0 ? Text("New") : nil)
-                    }
+                    ForEach([Place.circle, .search]) { s in Label(s.title, systemImage: s.icon).tag(s) }
                 }
                 Section("Your life") {
                     ForEach([Place.instead, .settings]) { s in Label(s.title, systemImage: s.icon).tag(s) }
@@ -95,7 +92,6 @@ struct SidebarLayout: View {
         case .post: ComposeView()
         case .you: YouView()
         case .circle: CircleView()
-        case .letters: LettersView()
         case .instead: InsteadView()
         case .search: SearchView()
         case .settings: SettingsView()
