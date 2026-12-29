@@ -1,8 +1,11 @@
 {
   "name": "Finite",
   "short_name": "Finite",
-  "description": "Photos from friends, delivered twice a day. The feed ends.",
+  "description": "Social media the way it was meant to be: your circle, delivered on the hour. Then it ends.",
   "start_url": "/#/",
+  "id": "/",
+  "orientation": "any",
+  "categories": ["social", "lifestyle"],
   "scope": "/",
   "display": "standalone",
   "background_color": "#f6f3ee",

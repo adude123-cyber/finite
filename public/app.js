@@ -96,7 +96,10 @@ async function api(method, path, body, raw) {
   const opts = { method, headers: { 'x-finite': '1' } };
   if (raw) { opts.body = raw; opts.headers['content-type'] = 'image/jpeg'; }
   else if (body !== undefined) { opts.body = JSON.stringify(body); opts.headers['content-type'] = 'application/json'; }
-  const res = await fetch(path, opts);
+  let res;
+  try { res = await fetch(path, opts); }
+  catch { setOffline(true); throw Object.assign(new Error('You’re offline. This needs a connection.'), { status: 0 }); }
+  if (method === 'GET') setOffline(res.headers.get('x-finite-offline') === '1');
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const e = new Error(data.error || 'Something went wrong.');
@@ -106,6 +109,13 @@ async function api(method, path, body, raw) {
   }
   return data;
 }
+
+function setOffline(on) {
+  let b = document.querySelector('.offline-bar');
+  if (on && !b) document.body.append(h('div', { class: 'offline-bar', role: 'status' }, 'Offline · showing what you’ve already seen'));
+  if (!on && b) b.remove();
+}
+addEventListener('online', () => { setOffline(false); });
 
 async function uploadBlob(blob) {
   return api('POST', '/api/uploads', undefined, blob);
@@ -165,6 +175,9 @@ async function render() {
   }
 
   const r = route();
+  const token = ++renderToken;
+  // A calm placeholder if loading takes a moment, instead of a frozen screen.
+  const skel = setTimeout(() => { if (token === renderToken && state.me) app.replaceChildren(skeletonView(r), tabbar()); }, 260);
   if (!state.me && !isPublicRoute()) {
     try { state.me = await api('GET', '/api/me'); }
     catch {
@@ -224,7 +237,14 @@ async function render() {
   } catch (e) {
     view = h('div', { class: 'page' }, h('h1', {}, 'Hmm.'), h('p', { class: 'muted' }, e.message), h('a', { class: 'btn', href: '#/' }, 'Back home'));
   }
-  app.replaceChildren(view, state.me && !isPublicRoute() && !view.dataset?.bare ? tabbar() : '');
+  clearTimeout(skel);
+  if (token !== renderToken) return; // a newer navigation won
+  const swap = () => app.replaceChildren(view, state.me && !isPublicRoute() && !view.dataset?.bare ? tabbar() : '');
+  const dir = navDir; navDir = null;
+  if (dir && document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    document.documentElement.dataset.nav = dir;
+    document.startViewTransition(swap).finished.finally(() => { delete document.documentElement.dataset.nav; });
+  } else swap();
   if (state.me && !isPublicRoute() && !document.querySelector('.ambience')) setAmbience(null);
   app.querySelector('h1')?.setAttribute('tabindex', '-1');
 }
@@ -240,14 +260,47 @@ function openWithTransition(e, id) {
   pendingTransition = true;
   location.hash = `/p/${id}/comments`;
 }
+// Which way are we going? Tabs cross-fade, deeper screens slide in, going back slides out.
+let renderToken = 0, navDir = null;
+const TAB_ROOTS = new Set(['/', '/post', '/you', '/settings', '/feed']);
+const navStack = [route()];
 window.addEventListener('hashchange', () => {
+  const r = route();
+  if (navStack.length > 1 && navStack[navStack.length - 2] === r) { navStack.pop(); navDir = 'back'; }
+  else if (TAB_ROOTS.has(r.split('?')[0])) { navStack.length = 0; navStack.push(r); navDir = 'tab'; }
+  else { navStack.push(r); if (navStack.length > 30) navStack.shift(); navDir = 'forward'; }
   if (pendingTransition && document.startViewTransition) {
-    pendingTransition = false;
+    pendingTransition = false; navDir = null;
     document.documentElement.classList.add('vt-forward');
     const t = document.startViewTransition(() => render());
     t.finished.finally(() => document.documentElement.classList.remove('vt-forward'));
   } else render();
 });
+
+/** Grey shapes in the layout of the page that's loading. */
+function skeletonView(r) {
+  const bar = h('div', { class: 'topbar skel-bar' }, h('span', { class: 'skel', style: { width: '90px', height: '18px' } }), h('span'));
+  const card = () => h('div', { class: 'skel-card' }, h('div', { class: 'skel-head' }, h('span', { class: 'skel round' }), h('span', { class: 'skel', style: { width: '40%' } })), h('div', { class: 'skel photo' }), h('span', { class: 'skel', style: { width: '70%', margin: '12px 16px' } }));
+  const home = r === '/' || r.startsWith('/feed');
+  return h('div', { class: 'skeleton', 'aria-busy': 'true', 'aria-label': 'Loading' }, bar,
+    home ? h('div', { class: 'skel-row' }, [0, 1, 2, 3, 4].map(() => h('span', { class: 'skel round big' }))) : null,
+    home || r.startsWith('/p/') ? [card(), card()] : h('div', { class: 'page' }, [70, 90, 60, 80, 50].map((w) => h('span', { class: 'skel line', style: { width: `${w}%` } }))));
+}
+
+// Swipe in from the left edge to go back (touch only, on screens with a back button).
+(() => {
+  let x0 = null, y0 = 0;
+  document.addEventListener('touchstart', (e) => { const t = e.touches[0]; x0 = t.clientX < 22 && document.querySelector('.topbar .back') ? t.clientX : null; y0 = t.clientY; }, { passive: true });
+  document.addEventListener('touchmove', (e) => {
+    if (x0 == null) return; const dx = e.touches[0].clientX - x0;
+    const v = app.firstElementChild; if (v && dx > 0) { v.style.transform = `translateX(${Math.min(dx, 160) * 0.5}px)`; v.style.opacity = String(1 - Math.min(dx, 200) / 600); }
+  }, { passive: true });
+  document.addEventListener('touchend', (e) => {
+    if (x0 == null) return; const t = e.changedTouches[0]; const dx = t.clientX - x0, dy = Math.abs(t.clientY - y0); x0 = null;
+    const v = app.firstElementChild; if (v) { v.style.transition = 'transform .2s, opacity .2s'; v.style.transform = ''; v.style.opacity = ''; setTimeout(() => { v.style.transition = ''; }, 220); }
+    if (dx > 80 && dy < 70) { buzz(6); document.querySelector('.topbar .back')?.click(); }
+  });
+})();
 
 // Time here today: counted from heartbeats only while the page is visible.
 setInterval(() => {
@@ -1950,7 +2003,7 @@ async function SettingsPage() {
     })())]) : null,
 
     h('section', { class: 'sgroup' }, h('div', { class: 'srows' },
-      h('button', { class: 'srow action', onclick: async () => { await api('POST', '/api/logout'); state.me = null; go('/welcome'); } }, 'Log out'),
+      h('button', { class: 'srow action', onclick: async () => { await api('POST', '/api/logout'); navigator.serviceWorker?.controller?.postMessage({ type: 'logout' }); state.me = null; go('/welcome'); } }, 'Log out'),
       h('button', { class: 'srow action danger', onclick: deleteAccount }, 'Delete account'))),
     h('p', { class: 'sfoot center' }, `Time zone: ${me.user.tz}`));
   return page;
@@ -2082,7 +2135,7 @@ async function YouPage() {
 async function deleteAccount() {
   const pw = prompt('This deletes your account, posts, photos, comments, circle and followers for good. Type your password to confirm.');
   if (!pw) return;
-  try { await api('DELETE', '/api/me', { password: pw }); state.me = null; toast('Your account is gone. Take care.'); go('/welcome'); } catch (e) { toast(e.message); }
+  try { await api('DELETE', '/api/me', { password: pw }); navigator.serviceWorker?.controller?.postMessage({ type: 'logout' }); state.me = null; toast('Your account is gone. Take care.'); go('/welcome'); } catch (e) { toast(e.message); }
 }
 
 const personRow = (f, ...actions) => h('li', {}, avatar(f, 40),
