@@ -964,7 +964,8 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       user: { ...userDTO(u, u.id), tz: u.tz, isAdmin: !!u.is_admin },
       settings, pending,
       today: { views: viewsToday(u), limit: settings.dailyLimit, appSec: presence(u, 'app'), outsideSec: presence(u, 'outside') },
-      postedToday: !!q('SELECT 1 FROM posts WHERE user_id = ? AND local_day = ? AND imported = 0 AND album_circle_id IS NULL AND instead_text IS NULL').get(u.id, today(u)),
+      ...(() => { const n = q('SELECT COUNT(*) AS n FROM posts WHERE user_id = ? AND local_day = ? AND imported = 0 AND album_circle_id IS NULL AND instead_text IS NULL').get(u.id, today(u)).n;
+        return { postsToday: n, postsPerDay: R.POSTS_PER_DAY, postedToday: n >= R.POSTS_PER_DAY }; })(),
       followMode: u.follow_mode, searchable: !!u.searchable, circleSize: circleSize(u.id), circleMax: CIRCLE_MAX,
       toConfirm: q('SELECT COUNT(*) AS n FROM circle_requests WHERE inviter_id = ?').get(u.id).n,
       followRequests: q("SELECT COUNT(*) AS n FROM follows WHERE followee_id = ? AND status = 'pending'").get(u.id).n,
@@ -1088,8 +1089,8 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       const c = q('SELECT * FROM circles WHERE id = ?').get(albumCircleId);
       if (!c || !c.album_title || !inCircle(albumCircleId, u.id)) throw bad('You’re not part of that album.');
     } else {
-      if (q('SELECT 1 FROM posts WHERE user_id = ? AND local_day = ? AND imported = 0 AND album_circle_id IS NULL AND instead_text IS NULL').get(u.id, today(u))) {
-        throw new HttpError(409, "You've shared today's post. Tomorrow's is yours too.");
+      if (q('SELECT COUNT(*) AS n FROM posts WHERE user_id = ? AND local_day = ? AND imported = 0 AND album_circle_id IS NULL AND instead_text IS NULL').get(u.id, today(u)).n >= R.POSTS_PER_DAY) {
+        throw new HttpError(409, `You've shared ${R.POSTS_PER_DAY} posts today. Tomorrow's are yours too.`);
       }
       if (b.circleId) {
         circleId = Number(b.circleId);

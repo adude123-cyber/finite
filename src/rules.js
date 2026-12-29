@@ -158,6 +158,7 @@ export function effectiveSettings(stored, pending, now, tz) {
 export const FEED_WINDOW_MS = 3 * 86400_000;
 /** At most this many posts in one delivery: your circle first, then the newest from everyone else. */
 export const DELIVERY_CAP = 30;
+export const POSTS_PER_DAY = 5; // a few a day, still intentional
 /** Following more never means more scrolling, but past this Finite asks you to unfollow someone first. */
 export const FOLLOW_SOFT_CAP = 300;
 

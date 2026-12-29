@@ -525,6 +525,8 @@ function dayPhase(sun, now = Date.now()) {
   return 'day';
 }
 /** A faint tint (and, unless reduced motion, slow rain or snow) at the top of every screen. */
+const wxOn = () => localStorage.getItem('finite-wx-anim') === 'on' || !!localStorage.getItem('finite-wx-preview'); // off unless you turn it on
+
 function setAmbience(t) {
   const el = document.documentElement;
   let a = null;
@@ -533,6 +535,7 @@ function setAmbience(t) {
   else { try { const c = JSON.parse(localStorage.getItem('finite-ambience') || 'null'); if (c && Date.now() - c.at < 3 * 3600_000) a = c; } catch { /* none */ } }
   const preview = localStorage.getItem('finite-wx-preview'); // Settings → Look lets you try each one
   if (preview) a = { wx: preview === 'night' ? 'clear' : preview, phase: preview === 'night' ? 'night' : a?.phase === 'night' ? 'day' : a?.phase || 'day' };
+  if (!wxOn()) a = null; // weather effects are off: no tint, no animation
   el.dataset.wx = a?.wx || ''; el.dataset.phase = a?.phase || '';
   let box = document.querySelector('.ambience');
   if (!box) { box = h('div', { class: 'ambience', 'aria-hidden': 'true' }); document.body.prepend(box); }
@@ -542,7 +545,7 @@ function setAmbience(t) {
 /** Gentle, lifelike weather at the top of the screen. Layered for depth, moved by a slow wind, faded out before the posts. */
 const weatherAnim = (() => {
   let raf = 0, canvas = null, key = '', S = null, last = 0, T = 0;
-  const off = () => localStorage.getItem('finite-wx-anim') === 'off' || matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const off = () => !wxOn() || matchMedia('(prefers-reduced-motion: reduce)').matches;
   const dark = () => matchMedia('(prefers-color-scheme: dark)').matches;
   const rnd = (a, b) => a + Math.random() * (b - a);
   const TAU = Math.PI * 2;
@@ -1207,7 +1210,7 @@ function endCard(title, sub, f, caughtUp) {
     h('h1', {}, title), h('p', { class: 'muted' }, sub), facts,
     h('div', { class: 'row', style: { justifyContent: 'center', marginTop: '22px' } },
       h('a', { class: 'btn primary', href: '#/instead' }, 'Find something to do'),
-      caughtUp ? h('a', { class: 'btn ghost', href: '#/post' }, 'Share today’s post') : null)));
+      caughtUp ? h('a', { class: 'btn ghost', href: '#/post' }, 'Share a post') : null)));
 }
 
 // ---------- composer ----------
@@ -1229,8 +1232,8 @@ async function ComposePage(params) {
   }
   if (me.postedToday && !album && !insteadItem) {
     const albums = [...circles.mine.filter((c) => c.albumTitle).map((c) => ({ id: c.id, albumTitle: c.albumTitle })), ...circles.albums];
-    put(body, h('h1', {}, 'Today’s post is shared.'),
-      h('p', { class: 'muted' }, 'One post a day keeps Finite small and every post intentional. Tomorrow’s is yours too.'),
+    put(body, h('h1', {}, 'That’s today’s posts.'),
+      h('p', { class: 'muted' }, `Up to ${me.postsPerDay} posts a day keeps Finite small and every post intentional. Tomorrow’s are yours too.`),
       albums.length ? h('div', {}, h('h2', {}, 'Shared albums don’t count'), h('ul', { class: 'list' }, albums.map((a) => h('li', {}, h('a', { class: 'item', href: `#/post?album=${a.id}` }, a.albumTitle, h('span', { class: 'muted' }, 'Add →')))))) : null);
     return page;
   }
@@ -1518,10 +1521,10 @@ async function commentsBox(p) {
     e.preventDefault();
     if (!input.value.trim()) return;
     send.disabled = true;
-    try { await api('POST', `/api/posts/${p.id}/comments`, { text: input.value }); input.value = ''; await draw(); list.lastElementChild?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+    try { await api('POST', `/api/posts/${p.id}/comments`, { text: input.value }); input.value = ''; await draw(); list.lastElementChild?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); input.blur(); }
     catch (x) { toast(x.message); send.disabled = false; }
   } }, avatar(me.user, 32), input, send);
-  return [h('section', { class: 'comments', 'aria-label': 'Comments' }, list), bar];
+  return [h('section', { class: 'comments', 'aria-label': 'Comments' }, h('h2', { class: 'c-title' }, 'Comments'), bar, list)];
 }
 
 // ---------- settings ----------
@@ -1568,7 +1571,7 @@ async function SettingsPage() {
       srow('#/circle', 'Your circle', `${me.circleSize} of ${me.circleMax}`, me.toConfirm ? `${me.toConfirm} to confirm` : null),
       srow(me.followRequests ? '#/followers' : '#/following', 'Following & followers', null, me.followRequests ? `${me.followRequests} new` : null),
       srow('#/search', 'Find people & accounts'),
-      srow('#/circles', 'Groups & shared albums'),
+      srow('#/circles', 'Groups'),
     ]),
 
     group('Your rhythm', [
@@ -1597,7 +1600,7 @@ async function SettingsPage() {
           'aria-pressed': String((localStorage.getItem('finite-theme') || 'classic') === t),
           onclick: () => { localStorage.setItem('finite-theme', t); applyTheme(t); render(); },
         }, t === 'apple' ? 'Apple' : 'Classic')))),
-      stoggle('Weather effects', localStorage.getItem('finite-wx-anim') !== 'off', (on) => { localStorage.setItem('finite-wx-anim', on ? 'on' : 'off'); weatherAnim.restart(); }, 'Your city’s weather, gently, at the top'),
+      stoggle('Weather effects', localStorage.getItem('finite-wx-anim') === 'on', (on) => { localStorage.setItem('finite-wx-anim', on ? 'on' : 'off'); if (!on) localStorage.removeItem('finite-wx-preview'); weatherAnim.restart(); render(); }, 'Your city’s weather, gently, at the top'),
       h('div', { class: 'srow static' }, h('span', { class: 'slabel' }, 'Try one', h('span', { class: 'shint' }, 'Just to see it; Auto follows the real weather')),
         h('select', { class: 'wx-try', 'aria-label': 'Preview weather', onchange: (e) => { if (e.target.value) localStorage.setItem('finite-wx-preview', e.target.value); else localStorage.removeItem('finite-wx-preview'); weatherAnim.restart(); } },
           [['', 'Auto'], ['rain', 'Rain'], ['snow', 'Snow'], ['cloud', 'Clouds'], ['clear', 'Sun'], ['night', 'Stars'], ['fog', 'Fog'], ['storm', 'Storm']].map(([v, l]) => h('option', { value: v, selected: (localStorage.getItem('finite-wx-preview') || '') === v }, l)))),
@@ -1681,7 +1684,7 @@ function avatarPicker(after) {
 /** You: your profile, your circle, your week (only you see it), and your posts. */
 async function YouPage() {
   const me = state.me = await api('GET', '/api/me');
-  const [data, friends, week] = await Promise.all([api('GET', `/api/users/${encodeURIComponent(me.user.username)}`), api('GET', '/api/friends'), api('GET', '/api/me/week').catch(() => null)]);
+  const [data, friends, week, circ] = await Promise.all([api('GET', `/api/users/${encodeURIComponent(me.user.username)}`), api('GET', '/api/friends'), api('GET', '/api/me/week').catch(() => null), api('GET', '/api/circles').catch(() => ({ mine: [], albums: [] }))]);
   const page = h('div', { class: 'you-page' }, topbar(`@${me.user.username}`, { right: h('a', { class: 'icon-btn', href: '#/settings', 'aria-label': 'Settings' }, icon('settings')) }));
   const body = h('div', { class: 'you-body' });
   page.append(body);
@@ -1699,6 +1702,20 @@ async function YouPage() {
     friends.length ? h('div', { class: 'you-circle' }, friends.map((f) => h('a', { href: `#/u/${encodeURIComponent(f.username)}` }, avatar(f, 52), h('span', {}, f.displayName.split(' ')[0]))),
       h('a', { href: '#/circle', class: 'add' }, h('span', { class: 'add-ring' }, '+'), h('span', {}, 'Add')))
       : h('a', { class: 'you-empty', href: '#/circle' }, 'Your circle is the people you actually know. Next time you’re together, show them your code →')));
+
+  // Shared albums: yours and the ones you're in
+  const albums = [
+    ...circ.mine.filter((c) => c.albumTitle).map((c) => ({ id: c.id, title: c.albumTitle, sub: `${c.members.length + 1} people`, faces: c.members.slice(0, 3) })),
+    ...circ.albums.map((a) => ({ id: a.id, title: a.albumTitle, sub: `Started by ${a.ownerName}`, faces: [] })),
+  ];
+  put(body, h('section', { class: 'you-section' },
+    h('div', { class: 'you-sec-head' }, h('h2', {}, 'Shared albums'), h('a', { class: 'hint', href: '#/circles', style: { marginLeft: 'auto' } }, albums.length ? 'Manage' : '')),
+    h('div', { class: 'you-albums' },
+      albums.map((a) => h('a', { class: 'you-album', href: `#/album/${a.id}` },
+        h('div', { class: 'ya-cover', 'aria-hidden': 'true' }, h('span', {}, a.title.trim()[0]?.toUpperCase() || '·'),
+          a.faces.length ? h('div', { class: 'ya-faces' }, a.faces.map((f) => avatar(f, 22))) : null),
+        h('div', { class: 'ya-title' }, a.title), h('div', { class: 'hint' }, a.sub))),
+      h('a', { class: 'you-album new', href: '#/circles' }, h('div', { class: 'ya-cover' }, h('span', {}, '+')), h('div', { class: 'ya-title' }, 'New album'), h('div', { class: 'hint' }, 'With people in your circle')))));
 
   // Your week (private)
   if (week) {
@@ -2047,7 +2064,7 @@ async function InsteadPage(params) {
       const r = await api('POST', '/api/instead/done', payload);
       if (el) el.classList.add('did');
       document.querySelectorAll('.toast').forEach((t) => t.remove());
-      const t = h('div', { class: 'toast', role: 'status' }, 'Nice. That counts. ',
+      const t = h('div', { class: 'toast long', role: 'status' }, 'Nice. That counts. ',
         h('a', { href: `#/post?instead=${r.done.id}`, style: { color: 'inherit', fontWeight: 600 } }, 'Add a photo'));
       document.body.append(t);
       setTimeout(() => t.remove(), 6000);

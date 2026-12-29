@@ -112,7 +112,7 @@ test('CSRF: cookie writes without the custom header are refused', async () => {
   assert.equal(r.status, 403);
 });
 
-test('posting strips EXIF/GPS, allows one post a day, and waits for delivery', async () => {
+test('posting strips EXIF/GPS, allows five posts a day, and waits for delivery', async () => {
   const up = await upload(maya);
   const stored = fs.readFileSync(path.join(dataDir, 'photos', `${up}.jpg`));
   assert.equal(stored.includes(Buffer.from('GPSLatitude')), false, 'GPS removed');
@@ -123,8 +123,11 @@ test('posting strips EXIF/GPS, allows one post a day, and waits for delivery', a
   ids.mayaPost = p.body.id;
   assert.equal(p.body.deliversAt, '2026-12-15T16:00:00.000Z', 'delivers at the top of the next hour');
 
+  const extra = [];
+  for (let i = 2; i <= 5; i++) { const r = await maya.post('/api/posts', { photos: [{ uploadId: await upload(maya) }] }); assert.equal(r.status, 200, `post ${i} of 5`); extra.push(r.body.id); }
   const again = await maya.post('/api/posts', { photos: [{ uploadId: await upload(maya) }] });
-  assert.equal(again.status, 409);
+  assert.equal(again.status, 409); // the sixth waits for tomorrow
+  for (const id of extra) assert.equal((await maya.del(`/api/posts/${id}`)).status, 200);
 
   let f = (await ari.get('/api/feed')).body;
   assert.equal(f.items.filter((i) => i.kind === 'post').length, 0, 'not delivered yet');
