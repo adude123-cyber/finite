@@ -1187,6 +1187,24 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
 
   // ---------- following: anyone on Finite, by search; no suggestions ----------
 
+  // ---------- search opens with a delivery ----------
+  // Finding new people and accounts is only possible while a delivery is open, so search can't become
+  // a second feed to scroll between deliveries. Your circle, invites and in-person codes always work.
+  function searchState(u) {
+    if (instantDelivery) return { open: true };
+    const { settings: s } = settingsOf(u);
+    const n = now();
+    if (R.isBedtime(n, u.tz, s.bedtime)) return { open: false, reason: 'bedtime', opensAt: R.bedtimeEnds(n, u.tz, s.bedtime).toISOString() };
+    const ld = RD.lastDelivery(n, u.tz, s.deliveries).getTime();
+    const st = R.sessionState(q('SELECT * FROM feed_sessions WHERE user_id = ? AND delivery_at = ?').get(u.id, ld), ms());
+    return st === 'ended' ? { open: false, reason: 'waiting', opensAt: RD.nextDelivery(n, u.tz, s.deliveries)?.toISOString() } : { open: true };
+  }
+  const requireSearch = (u) => {
+    const st = searchState(u);
+    if (!st.open) throw new HttpError(423, 'Search opens with your next delivery.', { opensAt: st.opensAt, reason: st.reason });
+  };
+  route('GET', '/api/search/status', ({ u }) => searchState(u));
+
   // ---------- public Instagram accounts (no Instagram login for the follower) ----------
 
   const igName = (raw) => { const n = normalizeKey(raw); if (!n) throw bad('That isn’t an account Finite can follow.'); return n; };
@@ -1195,7 +1213,8 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
   const igFollowing = (uid) => new Set(q('SELECT username FROM ig_follows WHERE user_id = ?').all(uid).map((r) => r.username));
 
   /** What someone typed in search, as the accounts it could be on other platforms. Nothing is fetched yet. */
-  route('GET', '/api/ig/resolve', ({ url }) => {
+  route('GET', '/api/ig/resolve', ({ u, url }) => {
+    requireSearch(u);
     const raw = String(url.searchParams.get('q') || '').trim().slice(0, 300);
     const out = [];
     const h = parseHandle(raw);
@@ -1208,6 +1227,8 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
 
   route('GET', '/api/ig/lookup', async ({ u, url }) => {
     const name = igName(url.searchParams.get('username'));
+    if (!ig.enabled && !name.includes(':')) throw new HttpError(503, 'Instagram search isn’t set up on this Finite yet.');
+    requireSearch(u);
     const account = await igCall(() => ig.lookup(name));
     return { account, recent: ig.recent(name, 3), following: igFollowing(u.id).has(name) };
   });
@@ -1236,6 +1257,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
   });
 
   route('GET', '/api/search', ({ u, url }) => {
+    requireSearch(u);
     if (!limiter.allow(`search:${u.id}`, 120, 3600_000)) throw new HttpError(429, 'Lots of searching. Try again in a bit.');
     const term = String(url.searchParams.get('q') || '').trim().replace(/^@/, '').slice(0, 40);
     if (term.length < 2) return { results: [] };

@@ -540,92 +540,204 @@ function setAmbience(t) {
   weatherAnim.start(box, a?.wx, a?.phase);
 }
 
-/** Gentle weather at the top of the screen: rain, snow, clouds, sun, stars, fog. Faint, slow, and it ends where the posts begin. */
+/** Gentle, lifelike weather at the top of the screen. Layered for depth, moved by a slow wind, faded out before the posts. */
 const weatherAnim = (() => {
-  let raf = 0, canvas = null, key = '', parts = [], flash = 0, last = 0;
+  let raf = 0, canvas = null, key = '', S = null, last = 0, T = 0;
   const off = () => localStorage.getItem('finite-wx-anim') === 'off' || matchMedia('(prefers-reduced-motion: reduce)').matches;
   const dark = () => matchMedia('(prefers-color-scheme: dark)').matches;
   const rnd = (a, b) => a + Math.random() * (b - a);
-  function seed(kind, phase, W, H) {
-    const n = (k) => Math.round(k * Math.max(0.6, W / 420));
-    if (kind === 'rain' || kind === 'storm') return Array.from({ length: n(kind === 'storm' ? 85 : 60) }, () => ({ x: rnd(0, W), y: rnd(-H, H), l: rnd(10, 22), v: rnd(380, 560), o: rnd(.18, .4) }));
-    if (kind === 'snow') return Array.from({ length: n(55) }, () => ({ x: rnd(0, W), y: rnd(-H, H), r: rnd(1.2, 3.2), v: rnd(14, 34), s: rnd(0, 6.28), w: rnd(.4, 1.2), o: rnd(.45, .9) }));
-    if (kind === 'cloud' || kind === 'fog') return Array.from({ length: kind === 'fog' ? 5 : 4 }, (_, i) => ({ x: rnd(-W * .3, W), y: kind === 'fog' ? 30 + i * 46 : rnd(10, H * .5), r: kind === 'fog' ? rnd(W * .5, W * .9) : rnd(70, 130), v: rnd(4, 10) * (i % 2 ? 1 : .7), o: kind === 'fog' ? rnd(.08, .14) : rnd(.18, .3) }));
-    if (kind === 'clear' && phase === 'night') return Array.from({ length: n(40) }, () => ({ x: rnd(0, W), y: rnd(0, H * .75), r: rnd(.6, 1.6), s: rnd(0, 6.28), f: rnd(.6, 1.6) }));
-    return [];
+  const TAU = Math.PI * 2;
+  // Smooth wind: a few slow sine waves, so gusts rise and fall instead of jittering.
+  const wind = (t) => 0.55 * Math.sin(t * 0.13) + 0.3 * Math.sin(t * 0.37 + 1.7) + 0.15 * Math.sin(t * 0.91 + 4.1);
+
+  function cloudPuffs(r) {
+    // A cumulus: a flat-ish base with rounded towers on top.
+    const puffs = [];
+    const n = 9 + Math.floor(Math.random() * 5);
+    for (let i = 0; i < n; i++) {
+      const u = i / (n - 1) - 0.5;
+      puffs.push({ dx: u * r * 2.2 + rnd(-r * .12, r * .12), dy: -Math.cos(u * Math.PI) * r * rnd(.35, .7) + rnd(0, r * .12), r: r * rnd(.38, .62) * (1 - Math.abs(u) * .5) });
+    }
+    return puffs;
   }
+
+  function seed(kind, phase, W, H) {
+    const area = Math.max(0.6, W / 420);
+    const s = { kind, phase, W, H, layers: [], flash: 0, bolt: null, shoot: null, nextShoot: rnd(8, 25) };
+    if (kind === 'rain' || kind === 'storm') {
+      const heavy = kind === 'storm' ? 1.6 : 1;
+      // far, mid, near: thinner, slower and fainter the further away
+      s.layers = [[.35, 90], [.65, 55], [1, 26]].map(([z, n]) => Array.from({ length: Math.round(n * area * heavy) }, () => ({ x: rnd(-40, W + 40), y: rnd(-H, H), z, v: rnd(620, 820) * (.55 + z * .6), l: rnd(14, 24) * (.5 + z), o: rnd(.12, .22) + z * .2 })));
+      s.mist = Array.from({ length: 3 }, (_, i) => ({ x: rnd(0, W), y: rnd(H * .1, H * .6), r: rnd(W * .4, W * .7), v: rnd(6, 14) * (i % 2 ? 1 : -1) }));
+    } else if (kind === 'snow') {
+      s.layers = [[.35, 70], [.65, 40], [1, 14]].map(([z, n]) => Array.from({ length: Math.round(n * area) }, () => ({ x: rnd(0, W), y: rnd(-H, H), z, r: rnd(.8, 1.6) * (.6 + z * 1.6), v: rnd(16, 26) * (.5 + z * .9), ph: rnd(0, TAU), sw: rnd(.6, 1.4), amp: rnd(6, 16) * z, o: rnd(.5, .9) })));
+    } else if (kind === 'cloud') {
+      // two layers: high thin clouds drift slowly, nearer fuller ones a little faster
+      s.layers = [[.5, 3], [1, 3]].map(([z, n]) => Array.from({ length: n }, (_, i) => { const r = rnd(38, 60) * (.7 + z * .5); return { x: (i / n) * (W + 2 * r * 2.4) - r * 2.4 + rnd(-30, 30), y: rnd(26, H * .42) * (1.2 - z * .4), z, r, v: rnd(5, 9) * (.4 + z * .7), puffs: cloudPuffs(r) }; }));
+    } else if (kind === 'fog') {
+      s.layers = Array.from({ length: 7 }, (_, i) => ({ x: rnd(-W * .5, W), y: 20 + i * (H * .11) + rnd(-8, 8), w: rnd(W * .7, W * 1.3), hgt: rnd(28, 60), v: rnd(5, 12) * (i % 2 ? 1 : -.8), o: rnd(.2, .34), ph: rnd(0, TAU) }));
+    } else if (kind === 'clear' && phase === 'night') {
+      const tints = ['255,255,255', '255,244,232', '232,240,255', '255,236,214'];
+      s.layers = Array.from({ length: Math.round(70 * area) }, () => { const big = Math.random() < .12; return { x: rnd(0, W), y: rnd(0, H * .8), r: big ? rnd(1.3, 2) : rnd(.5, 1.1), c: tints[Math.floor(rnd(0, tints.length))], ph: rnd(0, TAU), f: rnd(.8, 2.4), base: big ? .8 : rnd(.35, .7) }; });
+    } else if (kind === 'clear') {
+      s.rays = Array.from({ length: 14 }, (_, i) => ({ a: (i / 14) * TAU + rnd(-.12, .12), w: rnd(.035, .09), l: rnd(.7, 1.15), ph: rnd(0, TAU), f: rnd(.15, .35) }));
+      s.motes = Array.from({ length: Math.round(18 * area) }, () => ({ x: rnd(0, W), y: rnd(0, H), r: rnd(.6, 1.6), v: rnd(3, 8), ph: rnd(0, TAU) }));
+    }
+    return s;
+  }
+
+  function lightningPath(W, H) {
+    const pts = [[rnd(W * .2, W * .8), -10]];
+    while (pts.at(-1)[1] < H * .75) { const [x, y] = pts.at(-1); pts.push([x + rnd(-28, 28), y + rnd(14, 30)]); }
+    return pts;
+  }
+
   function frame(t) {
     raf = requestAnimationFrame(frame);
-    const dt = Math.min(.05, (t - (last || t)) / 1000); last = t;
+    const dt = Math.min(.05, (t - (last || t)) / 1000); last = t; T += dt;
     const cx = canvas.getContext('2d');
-    const W = canvas.clientWidth, H = canvas.clientHeight, dpr = devicePixelRatio || 1;
-    if (canvas.width !== Math.round(W * dpr)) { canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); parts = seed(...key.split('|'), W, H); }
+    const W = canvas.clientWidth, H = canvas.clientHeight, dpr = Math.min(2, devicePixelRatio || 1);
+    if (!S || canvas.width !== Math.round(W * dpr)) { canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); const [k, p] = key.split('|'); S = seed(k, p, W, H); }
     cx.setTransform(dpr, 0, 0, dpr, 0, 0);
     cx.clearRect(0, 0, W, H);
-    const [kind, phase] = key.split('|');
-    const ink = dark() ? '255,255,255' : '40,60,90';
-    if (kind === 'rain' || kind === 'storm') {
-      cx.lineCap = 'round'; cx.lineWidth = 1.2;
-      for (const p of parts) {
-        p.y += p.v * dt; p.x -= p.v * .18 * dt;
-        if (p.y > H) { p.y = rnd(-40, -10); p.x = rnd(0, W + 60); }
-        cx.strokeStyle = `rgba(${dark() ? '180,205,240' : '70,110,160'},${p.o})`;
-        cx.beginPath(); cx.moveTo(p.x, p.y); cx.lineTo(p.x + p.l * .18, p.y - p.l); cx.stroke();
+    const dk = dark(), w = wind(T);
+
+    if (S.kind === 'rain' || S.kind === 'storm') {
+      // a soft, moving haze behind the rain
+      for (const m of S.mist) {
+        m.x += m.v * dt; if (m.x - m.r > W) m.x = -m.r; if (m.x + m.r < 0) m.x = W + m.r;
+        const g = cx.createRadialGradient(m.x, m.y, 0, m.x, m.y, m.r);
+        const c = dk ? '150,170,200' : '120,140,165';
+        g.addColorStop(0, `rgba(${c},${S.kind === 'storm' ? .14 : .08})`); g.addColorStop(1, `rgba(${c},0)`);
+        cx.fillStyle = g; cx.fillRect(0, 0, W, H);
       }
-      if (kind === 'storm') {
-        if (flash <= 0 && Math.random() < dt / 11) flash = 1;
-        if (flash > 0) { cx.fillStyle = `rgba(255,255,255,${flash * (dark() ? .12 : .35)})`; cx.fillRect(0, 0, W, H); flash -= dt * 2.2; }
-      }
-    } else if (kind === 'snow') {
-      for (const p of parts) {
-        p.y += p.v * dt; p.s += dt * p.w; p.x += Math.sin(p.s) * 12 * dt;
-        if (p.y > H) { p.y = -6; p.x = rnd(0, W); }
-        cx.fillStyle = dark() ? `rgba(255,255,255,${p.o})` : `rgba(150,170,200,${p.o})`;
-        cx.beginPath(); cx.arc(p.x, p.y, p.r, 0, 6.283); cx.fill();
-      }
-    } else if (kind === 'cloud' || kind === 'fog') {
-      for (const p of parts) {
-        p.x += p.v * dt; if (p.x - p.r > W) p.x = -p.r * 1.2;
-        const g = cx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r);
-        const c = dark() ? '200,205,215' : '160,170,185';
+      const slant = 0.16 + w * 0.12;
+      cx.lineCap = 'round';
+      for (const layer of S.layers) for (const p of layer) {
+        p.y += p.v * dt; p.x -= p.v * slant * dt;
+        if (p.y - p.l > H) { p.y = rnd(-60, -10); p.x = rnd(-40, W + 80); }
+        if (p.x < -60) p.x += W + 120;
+        const x2 = p.x + p.l * slant, y2 = p.y - p.l;
+        const g = cx.createLinearGradient(p.x, p.y, x2, y2);
+        const c = dk ? '200,220,245' : '80,115,160';
         g.addColorStop(0, `rgba(${c},${p.o})`); g.addColorStop(1, `rgba(${c},0)`);
-        cx.fillStyle = g;
-        if (kind === 'fog') { cx.save(); cx.translate(p.x, p.y); cx.scale(1, .22); cx.translate(-p.x, -p.y); cx.beginPath(); cx.arc(p.x, p.y, p.r, 0, 6.283); cx.fill(); cx.restore(); }
-        else { for (const [dx, dy, k] of [[0, 0, 1], [-p.r * .55, p.r * .12, .7], [p.r * .55, p.r * .15, .75]]) { cx.beginPath(); cx.arc(p.x + dx, p.y + dy, p.r * k, 0, 6.283); cx.fill(); } }
+        cx.strokeStyle = g; cx.lineWidth = .6 + p.z * .9;
+        cx.beginPath(); cx.moveTo(p.x, p.y); cx.lineTo(x2, y2); cx.stroke();
       }
-    } else if (kind === 'clear' && phase === 'night') {
-      for (const p of parts) {
-        p.s += dt * p.f;
-        cx.fillStyle = `rgba(${dark() ? '255,255,255' : '70,80,150'},${.35 + .5 * (0.5 + 0.5 * Math.sin(p.s))})`;
-        cx.beginPath(); cx.arc(p.x, p.y, p.r, 0, 6.283); cx.fill();
+      if (S.kind === 'storm') {
+        if (S.flash <= 0 && Math.random() < dt / 9) { S.flash = 1; S.flicker = Math.random() < .6; S.bolt = Math.random() < .5 ? lightningPath(W, H) : null; }
+        if (S.flash > 0) {
+          const k = S.flash * (S.flicker && S.flash < .55 && S.flash > .4 ? .3 : 1);
+          cx.fillStyle = `rgba(${dk ? '200,210,255' : '255,255,255'},${k * (dk ? .14 : .4)})`; cx.fillRect(0, 0, W, H);
+          if (S.bolt && S.flash > .5) {
+            cx.strokeStyle = `rgba(255,255,255,${(S.flash - .5) * 1.4})`; cx.lineWidth = 1.6; cx.shadowColor = 'rgba(190,210,255,.9)'; cx.shadowBlur = 12;
+            cx.beginPath(); S.bolt.forEach(([x, y], i) => (i ? cx.lineTo(x, y) : cx.moveTo(x, y))); cx.stroke(); cx.shadowBlur = 0;
+          }
+          S.flash -= dt * 1.9;
+        }
       }
-    } else if (kind === 'clear') {
-      const sx = W * .82, sy = 18, golden = phase === 'golden';
-      const warm = golden ? '255,150,80' : '255,200,90';
-      const g = cx.createRadialGradient(sx, sy, 0, sx, sy, 190);
-      g.addColorStop(0, `rgba(${warm},.42)`); g.addColorStop(1, `rgba(${warm},0)`);
+    } else if (S.kind === 'snow') {
+      for (const layer of S.layers) for (const p of layer) {
+        p.ph += dt * p.sw;
+        p.y += p.v * dt; p.x += (Math.sin(p.ph) * p.amp * .9 + w * 18 * p.z) * dt;
+        if (p.y - p.r > H) { p.y = -p.r - rnd(0, 20); p.x = rnd(-20, W + 20); }
+        if (p.x > W + 20) p.x = -20; if (p.x < -20) p.x = W + 20;
+        // near flakes are soft and out of focus; far ones are crisp points
+        const g = cx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r * (1.4 + p.z));
+        const c = dk ? '255,255,255' : '170,188,214';
+        g.addColorStop(0, `rgba(${c},${p.o})`); g.addColorStop(.45, `rgba(${c},${p.o * .6})`); g.addColorStop(1, `rgba(${c},0)`);
+        cx.fillStyle = g; cx.beginPath(); cx.arc(p.x, p.y, p.r * (1.4 + p.z), 0, TAU); cx.fill();
+      }
+    } else if (S.kind === 'cloud') {
+      for (const layer of S.layers) for (const c of layer) {
+        c.x += c.v * (1 + w * .3) * dt; if (c.x - c.r * 2.4 > W) { c.x = -c.r * 2.4; c.y = rnd(26, H * .42) * (1.2 - c.z * .4); c.puffs = cloudPuffs(c.r); }
+        const base = dk ? [70, 76, 88] : [255, 255, 255], shade = dk ? [40, 44, 54] : [196, 204, 216];
+        for (const p of c.puffs) {
+          const x = c.x + p.dx, y = c.y + p.dy;
+          // lit from above: bright tops, cooler grey undersides
+          const g = cx.createRadialGradient(x, y - p.r * .35, p.r * .1, x, y, p.r);
+          const a = (dk ? .3 : .55) * (.55 + c.z * .45);
+          g.addColorStop(0, `rgba(${base},${a})`); g.addColorStop(.7, `rgba(${shade},${a * .7})`); g.addColorStop(1, `rgba(${shade},0)`);
+          cx.fillStyle = g; cx.beginPath(); cx.arc(x, y, p.r, 0, TAU); cx.fill();
+        }
+      }
+    } else if (S.kind === 'fog') {
+      for (const f of S.layers) {
+        f.x += f.v * dt; f.ph += dt * .2;
+        if (f.x > W) f.x = -f.w; if (f.x + f.w < 0) f.x = W;
+        const y = f.y + Math.sin(f.ph) * 6;
+        const c = dk ? '200,205,215' : '150,158,170';
+        cx.save(); cx.translate(f.x + f.w / 2, y); cx.scale(f.w / 2, f.hgt / 2);
+        const g = cx.createRadialGradient(0, 0, 0, 0, 0, 1);
+        g.addColorStop(0, `rgba(${c},${f.o})`); g.addColorStop(1, `rgba(${c},0)`);
+        cx.fillStyle = g; cx.beginPath(); cx.arc(0, 0, 1, 0, TAU); cx.fill(); cx.restore();
+      }
+    } else if (S.kind === 'clear' && S.phase === 'night') {
+      // a soft moon glow in the corner
+      const mg = cx.createRadialGradient(W * .66, 30, 0, W * .66, 30, 120);
+      mg.addColorStop(0, `rgba(${dk ? '220,228,255' : '150,165,215'},${dk ? .22 : .2})`); mg.addColorStop(1, 'rgba(150,165,215,0)');
+      cx.fillStyle = mg; cx.fillRect(0, 0, W, H);
+      cx.fillStyle = dk ? 'rgba(240,242,255,.85)' : 'rgba(120,135,190,.55)'; cx.beginPath(); cx.arc(W * .66, 30, 9, 0, TAU); cx.fill();
+      cx.fillStyle = dk ? 'rgba(0,0,0,1)' : 'rgba(246,243,238,1)'; cx.globalCompositeOperation = 'destination-out'; cx.beginPath(); cx.arc(W * .66 + 4.5, 27, 8, 0, TAU); cx.fill(); cx.globalCompositeOperation = 'source-over';
+      for (const s of S.layers) {
+        s.ph += dt * s.f;
+        const a = s.base * (.55 + .45 * Math.sin(s.ph)) * (dk ? 1 : .75);
+        const col = dk ? s.c : '70,80,140';
+        cx.fillStyle = `rgba(${col},${a})`; cx.beginPath(); cx.arc(s.x, s.y, s.r, 0, TAU); cx.fill();
+        if (s.r > 1.3) { cx.strokeStyle = `rgba(${col},${a * .35})`; cx.lineWidth = .6; cx.beginPath(); cx.moveTo(s.x - s.r * 3, s.y); cx.lineTo(s.x + s.r * 3, s.y); cx.moveTo(s.x, s.y - s.r * 3); cx.lineTo(s.x, s.y + s.r * 3); cx.stroke(); }
+      }
+      S.nextShoot -= dt;
+      if (!S.shoot && S.nextShoot <= 0) { S.shoot = { x: rnd(W * .1, W * .7), y: rnd(10, H * .35), vx: rnd(260, 360), vy: rnd(60, 110), life: 1 }; S.nextShoot = rnd(25, 55); }
+      if (S.shoot) {
+        const m = S.shoot; m.x += m.vx * dt; m.y += m.vy * dt; m.life -= dt * 1.4;
+        const g = cx.createLinearGradient(m.x, m.y, m.x - m.vx * .18, m.y - m.vy * .18);
+        g.addColorStop(0, `rgba(${dk ? '255,255,255' : '80,90,150'},${Math.max(0, m.life) * .8})`); g.addColorStop(1, 'rgba(255,255,255,0)');
+        cx.strokeStyle = g; cx.lineWidth = 1.2; cx.beginPath(); cx.moveTo(m.x, m.y); cx.lineTo(m.x - m.vx * .18, m.y - m.vy * .18); cx.stroke();
+        if (m.life <= 0) S.shoot = null;
+      }
+    } else if (S.kind === 'clear') {
+      const sx = W * .84, sy = 14, golden = S.phase === 'golden';
+      const warm = golden ? '255,146,72' : '255,204,110';
+      const breathe = 1 + .04 * Math.sin(T * .5);
+      const g = cx.createRadialGradient(sx, sy, 0, sx, sy, 220 * breathe);
+      g.addColorStop(0, `rgba(${warm},${dk ? .32 : .48})`); g.addColorStop(.25, `rgba(${warm},${dk ? .14 : .2})`); g.addColorStop(1, `rgba(${warm},0)`);
       cx.fillStyle = g; cx.fillRect(0, 0, W, H);
-      cx.save(); cx.translate(sx, sy); cx.rotate(t / 60000);
-      for (let i = 0; i < 12; i++) {
-        cx.rotate(Math.PI / 6);
-        const rg = cx.createLinearGradient(0, 0, 0, 230);
-        rg.addColorStop(0, `rgba(${warm},.16)`); rg.addColorStop(1, `rgba(${warm},0)`);
-        cx.fillStyle = rg; cx.beginPath(); cx.moveTo(-6, 0); cx.lineTo(6, 0); cx.lineTo(26, 230); cx.lineTo(-26, 230); cx.fill();
+      // god rays: uneven widths and lengths, each slowly brightening and fading
+      cx.save(); cx.translate(sx, sy); cx.rotate(T * .01); cx.globalCompositeOperation = dk ? 'lighter' : 'source-over';
+      for (const r of S.rays) {
+        const a = (.05 + .07 * (.5 + .5 * Math.sin(T * r.f + r.ph))) * (dk ? .8 : 1);
+        const len = 320 * r.l;
+        const rg = cx.createLinearGradient(0, 0, Math.cos(r.a) * len, Math.sin(r.a) * len);
+        rg.addColorStop(0, `rgba(${warm},${a})`); rg.addColorStop(1, `rgba(${warm},0)`);
+        cx.fillStyle = rg; cx.beginPath(); cx.moveTo(0, 0);
+        cx.arc(0, 0, len, r.a - r.w, r.a + r.w); cx.closePath(); cx.fill();
       }
       cx.restore();
+      // a faint lens flare along the diagonal
+      for (const [k, rad, al] of [[.45, 16, .07], [.7, 9, .06], [1.05, 26, .04]]) {
+        const fx = sx - (sx - W * .3) * k, fy = sy + (H * .55 - sy) * k;
+        const fg = cx.createRadialGradient(fx, fy, 0, fx, fy, rad);
+        fg.addColorStop(0, `rgba(${warm},${al})`); fg.addColorStop(1, `rgba(${warm},0)`);
+        cx.fillStyle = fg; cx.beginPath(); cx.arc(fx, fy, rad, 0, TAU); cx.fill();
+      }
+      // dust drifting in the light
+      for (const m of S.motes) {
+        m.ph += dt * .6; m.y -= m.v * dt * .3; m.x += Math.sin(m.ph) * 4 * dt;
+        if (m.y < -4) { m.y = H + 4; m.x = rnd(0, W); }
+        const near = Math.max(0, 1 - Math.hypot(m.x - sx, m.y - sy) / 300);
+        cx.fillStyle = `rgba(${warm},${.15 + near * .45})`; cx.beginPath(); cx.arc(m.x, m.y, m.r, 0, TAU); cx.fill();
+      }
     }
-    void ink;
   }
   function stop() { cancelAnimationFrame(raf); raf = 0; last = 0; }
-  document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); else if (canvas && key && !off()) raf = requestAnimationFrame(frame); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); else if (canvas && key && !off() && !raf) raf = requestAnimationFrame(frame); });
   return {
     start(box, kind, phase) {
       const k = `${kind || ''}|${phase || ''}`;
-      if (!kind || off()) { stop(); canvas?.remove(); canvas = null; key = ''; return; }
+      if (!kind || off()) { stop(); canvas?.remove(); canvas = null; key = ''; S = null; return; }
       if (k === key && canvas?.isConnected && raf) return;
-      stop(); key = k;
+      stop(); key = k; S = null;
       if (!canvas || !canvas.isConnected) { canvas = h('canvas', { class: 'wx-canvas' }); box.append(canvas); }
-      canvas.width = 0; // reseed on the first frame
       raf = requestAnimationFrame(frame);
     },
     restart() { key = ''; setAmbience(null); },
@@ -1777,7 +1889,17 @@ async function SearchPage() {
   const page = h('div', {}, topbar('Search', { back: '/' }));
   const body = h('div', { class: 'page' });
   page.append(body);
-  const igOn = (await api('GET', '/api/ig/follows').catch(() => ({}))).enabled;
+  const [igInfo, st] = await Promise.all([api('GET', '/api/ig/follows').catch(() => ({})), api('GET', '/api/search/status').catch(() => ({ open: true }))]);
+  const igOn = igInfo.enabled;
+  if (!st.open) {
+    put(body, h('section', { class: 'search-closed' },
+      h('div', { class: 'ring', 'aria-hidden': 'true' }),
+      h('h2', {}, 'Search opens with your next delivery'),
+      h('p', { class: 'muted' }, st.reason === 'bedtime' ? `Finite is resting. Search is back at ${timeFmt(st.opensAt)}.` : `You’ve read this hour’s delivery. Search is back at ${st.opensAt ? timeFmt(st.opensAt) : 'the top of the hour'}, so finding new accounts never becomes a second feed.`),
+      h('p', { class: 'hint' }, 'Adding someone you’re with? Your circle code works any time.'),
+      h('a', { class: 'btn', href: '#/circle' }, 'Your circle')));
+    return page;
+  }
   const q = h('input', { type: 'search', class: 'psearch', placeholder: 'Name, @handle or a link', autocapitalize: 'none', autocomplete: 'off', 'aria-label': 'Search people' });
   const results = h('ul', { class: 'plist' });
   const igBox = h('div', { class: 'ig-box' });
@@ -1919,7 +2041,7 @@ async function InsteadPage(params) {
   const shuffle = Number(params.get('shuffle')) || 0;
   const d = await api('GET', `/api/instead${shuffle ? `?shuffle=${shuffle}` : ''}`);
   const st = d.stats;
-  const page = h('div', {}, topbar('Instead', { back: '/' }));
+  const page = h('div', { class: 'instead-page' }, topbar('Instead', { back: '/' }));
   const body = h('div', { class: 'page' });
   page.append(body);
   const did = async (payload, el) => {
@@ -1934,120 +2056,135 @@ async function InsteadPage(params) {
       setTimeout(render, 450);
     } catch (e) { toast(e.message); }
   };
+  const section = (title, ...kids) => h('section', { class: 'in-sec' }, h('h2', { class: 'in-h' }, title), ...kids);
 
-  // Today, in numbers (the Today card itself lives on Home)
+  // ---- Hero: one thing to do right now, the rest a swipe away ----
+  const [first, ...rest] = d.ideas;
+  const ideaBody = (i) => [
+    h('div', { class: 'idea-meta' }, h('span', { class: 'idea-kind' }, i.kindName), h('span', { class: 'idea-dur' }, dur(i.minutes))),
+    h('p', { class: 'idea-text' }, fillAt(i.text, i.at)),
+    i.why ? h('p', { class: 'idea-why' }, i.why) : null,
+    i.link ? h('div', { class: 'idea-go' }, out(i.link.url, `${i.link.label} ↗`)) : null,
+    i.pick ? h('div', { class: 'idea-pick' }, h('span', { class: 'hint' }, `Link your ${i.pick.roleName.toLowerCase()} app:`),
+      h('div', { class: 'chips' }, i.pick.apps.map((a) => h('button', { class: 'chip', onclick: async () => {
+        try { await api('PUT', '/api/apps', { role: i.pick.role, app: a.id }); toast(`Linked ${a.name}.`); render(); } catch (e) { toast(e.message); }
+      } }, a.name)), h('a', { class: 'chip', href: '#/apps' }, 'Other…'))) : null,
+  ];
+  if (first) {
+    const hero = h('article', { class: 'in-hero' }, h('div', { class: 'in-kicker' }, 'Right now, you could'), ...ideaBody(first));
+    hero.append(h('button', { class: 'btn primary in-did', onclick: () => did({ ideaId: first.id }, hero) }, 'I did this'));
+    put(body, d.note ? h('p', { class: 'in-note' }, fillAt(d.note.text, d.note.at)) : null, hero);
+  }
+  if (rest.length) {
+    put(body, h('div', { class: 'in-more', role: 'list' }, rest.map((i) => {
+      const c = h('article', { class: 'in-mini', role: 'listitem' }, ...ideaBody(i));
+      c.append(h('button', { class: 'btn small', onclick: () => did({ ideaId: i.id }, c) }, 'I did this'));
+      return c;
+    })));
+  }
+  put(body, h('div', { class: 'in-shuffle' },
+    d.shufflesLeft > 0 ? h('a', { class: 'btn ghost small', href: `#/instead?shuffle=${d.shuffle + 1}` }, `↻ Other ideas · ${d.shufflesLeft} left`) :
+      h('span', { class: 'hint' }, 'No more shuffles for now. Pick one.'),
+    d.appsChosen ? null : h('a', { class: 'hint', href: '#/apps' }, 'Choose your apps so ideas open them')));
+
+  // ---- Today, at a glance ----
   const max = Math.max(1, ...st.week.map((w) => Math.max(w.done, w.reaches || 0)));
-  put(body, h('section', { class: 'card statcard' },
-    h('div', { class: 'stats' },
-      h('div', {}, h('div', { class: 'num' }, st.today.done), h('div', { class: 'hint' }, st.today.done === 1 ? 'thing instead today' : 'things instead today')),
-      h('div', {}, h('div', { class: 'num' }, st.today.minutes), h('div', { class: 'hint' }, 'minutes of real life')),
-      st.macLinked ? h('div', {}, h('div', { class: 'num' }, st.today.reaches ?? 0), h('div', { class: 'hint' }, st.today.intervalSec ? `reaches · every ${Math.round(st.today.intervalSec / 60)} min` : 'reaches on your Mac')) : null),
-    h('div', { class: 'week', 'aria-label': 'Last 7 days: things done instead' + (st.macLinked ? ' and reaches on your Mac' : '') },
+  put(body, h('section', { class: 'in-glance' },
+    h('div', { class: 'in-nums' },
+      h('div', {}, h('b', {}, st.today.done), h('span', {}, st.today.done === 1 ? 'thing today' : 'things today')),
+      h('div', {}, h('b', {}, st.today.minutes < 60 ? `${st.today.minutes} min` : dur(st.today.minutes)), h('span', {}, 'of real life')),
+      st.macLinked ? h('div', {}, h('b', {}, st.today.reaches ?? 0), h('span', {}, 'reaches on your Mac')) : null),
+    h('div', { class: 'in-week', 'aria-label': `This week: ${st.totals.done} things done instead` },
       st.week.map((w) => h('div', { class: 'col', title: `${w.day}: ${w.done} done${w.reaches !== null ? `, ${w.reaches} reaches` : ''}` },
-        h('div', { class: 'pair' },
-          h('i', { class: 'done', style: { height: `${(w.done / max) * 100}%` } }),
-          st.macLinked ? h('i', { class: 'reach', style: { height: `${((w.reaches || 0) / max) * 100}%` } }) : null),
-        h('span', {}, dayLetter(w.day))))),
-    h('div', { class: 'legend hint' }, h('span', {}, h('i', { class: 'done' }), 'done instead'),
-      st.macLinked ? h('span', {}, h('i', { class: 'reach' }), 'reaches for a feed') : null),
-    h('div', { class: 'hint', style: { marginTop: '6px' } }, `This week: ${st.totals.done} ${st.totals.done === 1 ? 'thing' : 'things'}, ${dur(st.totals.minutes)}${st.totals.reaches !== null ? `, ${st.totals.reaches} reaches` : ''}. Since you started: ${st.allTime.n}.`)));
+        h('div', { class: 'bar' }, h('i', { class: 'done', style: { height: `${Math.max(w.done ? 8 : 3, (w.done / max) * 100)}%` } }),
+          st.macLinked ? h('i', { class: 'reach', style: { height: `${Math.max(3, ((w.reaches || 0) / max) * 100)}%` } }) : null),
+        h('span', {}, dayLetter(w.day)))))));
 
-  // What friends are doing instead
-  put(body, h('h2', {}, 'What your circle is doing instead'),
-    d.friends.length ? h('ul', { class: 'list activity' }, d.friends.map((x) => h('li', {},
-      avatar(x.user, 36),
-      h('div', { style: { flex: 1 } },
-        h('div', {}, h('b', {}, x.user.displayName), ' ', x.text.charAt(0).toLowerCase() + x.text.slice(1)),
-        h('div', { class: 'hint' }, KIND_NAMES[x.kind] || x.kind, x.minutes ? ` · ${dur(x.minutes)}` : '', ' · ', when(x.at), x.hasPhoto ? ' · photo arrives with the next delivery' : '')),
-      h('button', { class: 'btn ghost', 'aria-label': `Do this too: ${x.text}`, onclick: () => did({ text: x.text, kind: x.kind, minutes: x.minutes }) }, 'Me too')))) :
-      h('p', { class: 'muted' }, 'When people in your circle tick off something they did instead of scrolling, it shows up here.'));
-
-  // Right now
-  put(body, h('h2', {}, 'Right now, you could…'),
-    d.note ? h('p', { class: 'hint', style: { marginTop: '-6px' } }, fillAt(d.note.text, d.note.at)) : null,
-    h('div', { class: 'ideas' }, d.ideas.map((i) => {
-      const card = h('article', { class: 'idea' },
-        h('div', { class: 'meta' }, h('span', { class: 'pill' }, i.kindName), h('span', { class: 'hint' }, dur(i.minutes))),
-        h('p', {}, fillAt(i.text, i.at)), i.why ? h('div', { class: 'hint', style: { marginTop: '-8px', marginBottom: '12px' } }, i.why) : null,
-        i.link ? h('div', { class: 'idea-go' }, out(i.link.url, `${i.link.label} ↗`)) : null,
-        i.pick ? h('div', { class: 'idea-pick' }, h('span', { class: 'hint' }, `Link your ${i.pick.roleName.toLowerCase()} app:`),
-          h('div', { class: 'chips' }, i.pick.apps.map((a) => h('button', { class: 'chip', onclick: async () => {
-            try { await api('PUT', '/api/apps', { role: i.pick.role, app: a.id }); toast(`Linked ${a.name}.`); render(); } catch (e) { toast(e.message); }
-          } }, a.name)), h('a', { class: 'chip', href: '#/apps' }, 'Other…'))) : null);
-      card.append(h('button', { class: 'btn primary', onclick: () => did({ ideaId: i.id }, card) }, 'I did this'));
-      return card;
-    })),
-    h('div', { class: 'row' },
-      d.shufflesLeft > 0 ? h('a', { class: 'btn ghost', href: `#/instead?shuffle=${d.shuffle + 1}` }, `Show me others (${d.shufflesLeft} left)`) :
-        h('span', { class: 'hint' }, 'That’s all the shuffles for now. Pick one.'),
-      d.appsChosen ? null : h('a', { class: 'hint', href: '#/apps', style: { marginLeft: 'auto' } }, 'Choose your apps so ideas open them')));
-
-  // Your own list
+  // ---- Your own list: tap one when you've done it ----
   const mineBox = h('div');
   const showMine = (editing) => {
     if (!editing) {
       mineBox.replaceChildren(
-        d.mine.length ? h('ul', { class: 'list' }, d.mine.map((t) => h('li', {}, h('span', { style: { flex: 1 } }, t),
-          h('button', { class: 'btn', onclick: (e) => did({ text: t, kind: 'make', minutes: 0 }, e.target.closest('li')) }, 'Did it')))) :
-          h('p', { class: 'muted' }, 'Write the things you’d rather be doing. They show up here and on your Mac when you reach for a feed.'),
-        h('button', { class: 'btn ghost', onclick: () => showMine(true) }, d.mine.length ? 'Edit list' : 'Write your list'));
+        d.mine.length ? h('div', { class: 'in-chips' }, d.mine.map((t) => h('button', { class: 'in-chip', title: 'Tap when you’ve done it', onclick: (e) => did({ text: t, kind: 'make', minutes: 0 }, e.currentTarget) }, h('span', { class: 'tick', 'aria-hidden': 'true' }), t))) :
+          h('p', { class: 'muted' }, 'Write the things you’d rather be doing. They show up here, and on your Mac when you reach for a feed.'),
+        h('button', { class: 'linkbtn', onclick: () => showMine(true) }, d.mine.length ? 'Edit list' : 'Write your list'));
     } else {
       const ta = h('textarea', { id: 'mine', rows: 5, placeholder: 'One per line, e.g.\nPractice guitar\nCall grandma' });
       ta.value = d.mine.join('\n');
       mineBox.replaceChildren(ta, h('div', { class: 'row', style: { marginTop: '8px' } },
-        h('button', { class: 'btn primary', onclick: async () => { const r = await api('PUT', '/api/instead/mine', { items: ta.value.split('\n') }); d.mine = r.mine; showMine(false); } }, 'Save'),
-        h('button', { class: 'btn ghost', onclick: () => showMine(false) }, 'Cancel')));
+        h('button', { class: 'btn primary small', onclick: async () => { const r = await api('PUT', '/api/instead/mine', { items: ta.value.split('\n') }); d.mine = r.mine; showMine(false); } }, 'Save'),
+        h('button', { class: 'btn ghost small', onclick: () => showMine(false) }, 'Cancel')));
       ta.focus();
     }
   };
   showMine(false);
-  put(body, h('h2', {}, 'Your own list'), mineBox);
+  put(body, section('Your list', mineBox));
 
-  // Log anything
-  const what = h('input', { type: 'text', id: 'didwhat', placeholder: 'Something else you did', maxLength: 120 });
-  const kind = h('select', { id: 'didkind', 'aria-label': 'Kind' }, Object.entries(KIND_NAMES).map(([k, v]) => h('option', { value: k }, v)));
-  const mins = h('input', { type: 'number', id: 'didmins', min: 0, max: 600, value: 15, 'aria-label': 'Minutes', style: { width: '90px' } });
-  put(body, h('form', { class: 'stack', style: { marginTop: '18px' }, onsubmit: (e) => { e.preventDefault(); if (what.value.trim()) did({ text: what.value, kind: kind.value, minutes: Number(mins.value) }); } },
-    what, h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, kind, mins, h('span', { class: 'hint' }, 'min'), h('button', { class: 'btn', type: 'submit' }, 'Log it'))));
+  // ---- Log anything ----
+  let kindVal = Object.keys(KIND_NAMES)[0];
+  const what = h('input', { type: 'text', id: 'didwhat', placeholder: 'Something else you did…', maxLength: 120 });
+  const mins = h('input', { type: 'number', id: 'didmins', min: 0, max: 600, value: 15, 'aria-label': 'Minutes' });
+  const kinds = h('div', { class: 'aud-chips in-kinds', role: 'radiogroup', 'aria-label': 'Kind' }, Object.entries(KIND_NAMES).map(([k, v], ix) => h('button', { type: 'button', role: 'radio', class: 'chip', 'aria-pressed': String(!ix), 'aria-checked': String(!ix), onclick: (e) => {
+    kindVal = k; kinds.querySelectorAll('.chip').forEach((b) => { const on = b === e.currentTarget; b.setAttribute('aria-pressed', String(on)); b.setAttribute('aria-checked', String(on)); });
+  } }, v)));
+  put(body, section('Log something',
+    h('form', { class: 'in-log', onsubmit: (e) => { e.preventDefault(); if (what.value.trim()) did({ text: what.value, kind: kindVal, minutes: Number(mins.value) }); } },
+      h('div', { class: 'in-log-row' }, what, h('label', { class: 'in-mins' }, mins, h('span', {}, 'min')), h('button', { class: 'btn primary small', type: 'submit' }, 'Log')),
+      kinds)));
 
   if (d.done.length) {
-    put(body, h('h2', {}, 'Done today'), h('ul', { class: 'list compact' }, d.done.map((x) => h('li', {},
-      h('span', { class: 'pill' }, KIND_NAMES[x.kind] || x.kind), h('span', { style: { flex: '1 1 55%' } }, x.text),
-      x.hasPhoto ? h('span', { class: 'hint' }, 'photo shared') : h('a', { class: 'btn', href: `#/post?instead=${x.id}` }, 'Add photo'),
-      h('button', { class: 'btn ghost', 'aria-label': 'Undo', onclick: async () => { await api('DELETE', `/api/instead/done/${x.id}`); render(); } }, 'Undo')))));
+    put(body, section('Done today', h('ul', { class: 'in-done' }, d.done.map((x) => h('li', {},
+      h('span', { class: 'dot', 'aria-hidden': 'true' }),
+      h('div', { class: 'in-done-txt' }, h('div', {}, x.text), h('div', { class: 'hint' }, KIND_NAMES[x.kind] || x.kind)),
+      x.hasPhoto ? h('span', { class: 'hint' }, 'Photo shared') : h('a', { class: 'btn small', href: `#/post?instead=${x.id}` }, 'Add photo'),
+      h('button', { class: 'linkbtn', 'aria-label': 'Undo', onclick: async () => { await api('DELETE', `/api/instead/done/${x.id}`); render(); } }, 'Undo'))))));
   }
 
-  // Plans with friends
+  // ---- Your circle ----
+  put(body, section('Your circle, instead',
+    d.friends.length ? h('ul', { class: 'in-feed' }, d.friends.map((x) => h('li', {},
+      avatar(x.user, 38),
+      h('div', { class: 'in-feed-txt' },
+        h('div', {}, h('b', {}, x.user.displayName), ' ', x.text.charAt(0).toLowerCase() + x.text.slice(1)),
+        h('div', { class: 'hint' }, KIND_NAMES[x.kind] || x.kind, x.minutes ? ` · ${dur(x.minutes)}` : '', ' · ', when(x.at), x.hasPhoto ? ' · photo comes with the next delivery' : '')),
+      h('button', { class: 'btn small', 'aria-label': `Do this too: ${x.text}`, onclick: () => did({ text: x.text, kind: x.kind, minutes: x.minutes }) }, 'Me too')))) :
+      h('p', { class: 'muted' }, 'When people in your circle tick off something they did instead of scrolling, it shows up here.')));
+
+  // ---- Plans ----
   const withWho = params.get('with');
   const ptext = h('input', { type: 'text', id: 'plantext', placeholder: 'Walk by the river, anyone?', maxLength: 140, value: withWho ? `${withWho}, want to ` : '' });
-  if (withWho) setTimeout(() => { ptext.scrollIntoView({ block: 'center', behavior: 'smooth' }); ptext.focus(); ptext.setSelectionRange(ptext.value.length, ptext.value.length); }, 300);
   const pplace = h('input', { type: 'text', id: 'planplace', placeholder: 'Where (optional)', maxLength: 80 });
   const soon = new Date(Date.now() + 2 * 3600_000); soon.setMinutes(0, 0, 0);
   const pad = (n) => String(n).padStart(2, '0');
   const pwhen = h('input', { type: 'datetime-local', id: 'planwhen', value: `${soon.getFullYear()}-${pad(soon.getMonth() + 1)}-${pad(soon.getDate())}T${pad(soon.getHours())}:00` });
   const perr = h('div', { class: 'error' });
-  put(body, h('h2', {}, 'Plans with your circle'),
-    d.plans.length ? h('ul', { class: 'list plans' }, d.plans.map((p) => h('li', {},
-      avatar(p.author, 36),
-      h('div', { style: { flex: 1 } },
-        h('div', {}, h('b', {}, p.mine ? 'You' : p.author.displayName), ': ', p.text),
-        h('div', { class: 'hint' }, planTime(p.startsAt), p.place ? ` · ${p.place}` : ''),
-        p.going.length ? h('div', { class: 'hint' }, 'Going: ', p.going.map((g) => g.displayName).join(', ')) : null),
-      p.mine ? h('button', { class: 'btn ghost danger', onclick: async () => { await api('DELETE', `/api/plans/${p.id}`); render(); } }, 'Cancel') :
-        h('button', { class: `btn${p.imIn ? '' : ' primary'}`, 'aria-pressed': String(p.imIn), onclick: async () => { await api('POST', `/api/plans/${p.id}/join`, { in: !p.imIn }); render(); } }, p.imIn ? 'I’m in ✓' : 'I’m in')))) :
-      h('p', { class: 'muted' }, 'No plans yet. The best thing to do instead is usually with someone.'),
-    h('form', { class: 'card stack', style: { marginTop: '12px' }, onsubmit: async (e) => {
+  const form = h('details', { class: 'in-plan-new', open: !!withWho || !d.plans.length },
+    h('summary', {}, '+ Make a plan'),
+    h('form', { class: 'stack', onsubmit: async (e) => {
       e.preventDefault(); perr.textContent = '';
       try { await api('POST', '/api/plans', { text: ptext.value, place: pplace.value, startsAt: new Date(pwhen.value).toISOString() }); toast('Your circle will see it here.'); render(); }
       catch (x) { perr.textContent = x.message; }
-    } }, h('label', { for: 'plantext' }, 'Make a plan'), ptext, pplace, pwhen, perr, h('button', { class: 'btn primary', type: 'submit' }, 'Share with your circle')));
-  const share = h('input', { type: 'checkbox', id: 'shareinstead', checked: d.share, onchange: async (e) => {
-    await api('PUT', '/api/instead/share', { share: e.target.checked });
-    toast(e.target.checked ? 'Your circle can see what you do instead.' : 'What you do instead is now just for you.');
-  } });
-  put(body, h('div', { class: 'row', style: { marginTop: '24px' } }, share, h('label', { for: 'shareinstead', style: { margin: 0, fontWeight: 400 } }, 'My circle can see what I do instead')),
-    h('section', { class: 'endcard', style: { minHeight: 'auto', padding: '48px 0 24px' } }, h('div', {},
-      h('div', { class: 'ring', 'aria-hidden': 'true' }), h('h1', {}, 'That’s everything.'), h('p', { class: 'muted' }, 'Pick one and put the phone down.'))));
+    } }, ptext, h('div', { class: 'in-plan-row' }, pplace, pwhen), perr, h('button', { class: 'btn primary', type: 'submit' }, 'Share with your circle')));
+  if (withWho) setTimeout(() => { ptext.scrollIntoView({ block: 'center', behavior: 'smooth' }); ptext.focus(); ptext.setSelectionRange(ptext.value.length, ptext.value.length); }, 300);
+  put(body, section('Plans',
+    d.plans.length ? h('ul', { class: 'in-plans' }, d.plans.map((p) => {
+      const dt = new Date(p.startsAt);
+      return h('li', {},
+        h('div', { class: 'in-date', 'aria-hidden': 'true' }, h('span', {}, dt.toLocaleDateString(undefined, { weekday: 'short' })), h('b', {}, dt.getDate())),
+        h('div', { class: 'in-plan-txt' },
+          h('div', {}, h('b', {}, p.mine ? 'You' : p.author.displayName), ': ', p.text),
+          h('div', { class: 'hint' }, planTime(p.startsAt), p.place ? ` · ${p.place}` : ''),
+          p.going.length ? h('div', { class: 'in-going' }, p.going.slice(0, 5).map((g) => avatar(g, 20)), h('span', { class: 'hint' }, `${p.going.length} going`)) : null),
+        p.mine ? h('button', { class: 'linkbtn danger', onclick: async () => { await api('DELETE', `/api/plans/${p.id}`); render(); } }, 'Cancel') :
+          h('button', { class: `btn small${p.imIn ? '' : ' primary'}`, 'aria-pressed': String(p.imIn), onclick: async () => { await api('POST', `/api/plans/${p.id}/join`, { in: !p.imIn }); render(); } }, p.imIn ? 'I’m in ✓' : 'I’m in'));
+    })) : h('p', { class: 'muted' }, 'No plans yet. The best thing to do instead is usually with someone.'),
+    form));
+
+  put(body, h('section', { class: 'sgroup in-share' }, h('div', { class: 'srows' }, stoggle('Share with my circle', d.share, async (on) => {
+    await api('PUT', '/api/instead/share', { share: on });
+    toast(on ? 'Your circle can see what you do instead.' : 'What you do instead is now just for you.');
+  }, 'They see what you do instead, never how long you scrolled'))),
+  h('section', { class: 'in-end' }, h('div', { class: 'ring', 'aria-hidden': 'true' }), h('h2', {}, 'That’s everything.'), h('p', { class: 'muted' }, 'Pick one and put the phone down.')));
   return page;
 }
 

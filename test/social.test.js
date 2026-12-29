@@ -242,3 +242,20 @@ test('deliveries: your circle in full, everyone else only their latest new post'
   assert.deepEqual(caps.filter((c) => c.startsWith('Star')), ['Star 3'], 'one latest post from someone you follow');
   assert.ok(caps.filter((c) => c.startsWith('Pal')).length >= 2, 'your circle comes in full');
 });
+
+test('search opens only while a delivery is open', async () => {
+  const c = client();
+  await signup(c, 'heron');
+  assert.equal((await c.get('/api/search/status')).body.open, true);
+  assert.equal((await c.get('/api/search?q=pal')).status, 200);
+  await c.get('/api/feed');
+  await c.post('/api/feed/done');
+  const st = (await c.get('/api/search/status')).body;
+  assert.equal(st.open, false);
+  assert.ok(st.opensAt);
+  assert.equal((await c.get('/api/search?q=pal')).status, 423);
+  assert.equal((await c.get('/api/ig/resolve?q=alice.bsky.social')).status, 423);
+  clock += 3600_000; // the next delivery
+  await c.get('/api/feed');
+  assert.equal((await c.get('/api/search?q=pal')).status, 200);
+});
