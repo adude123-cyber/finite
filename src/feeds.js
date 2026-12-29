@@ -127,7 +127,7 @@ export class FetchError extends Error {}
  * GET a public http(s) URL. Every hop's DNS answer is checked and then pinned for
  * the connection, so DNS rebinding can't sneak a private address in.
  */
-export async function safeFetch(rawUrl, { maxBytes = 2 * 1024 * 1024, timeoutMs = 10_000, maxRedirects = 3, allowPrivate = false } = {}) {
+export async function safeFetch(rawUrl, { maxBytes = 2 * 1024 * 1024, timeoutMs = 10_000, maxRedirects = 3, allowPrivate = false, binary = false } = {}) {
   let url = new URL(rawUrl);
   for (let hop = 0; hop <= maxRedirects; hop++) {
     if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new FetchError('Only http and https links work.');
@@ -168,7 +168,8 @@ export async function safeFetch(rawUrl, { maxBytes = 2 * 1024 * 1024, timeoutMs 
       if (size > maxBytes) { res.destroy(); throw new FetchError('That page is too large.'); }
       chunks.push(c);
     }
-    return { url: url.href, contentType: String(res.headers['content-type'] || ''), body: Buffer.concat(chunks).toString('utf8') };
+    const buf = Buffer.concat(chunks);
+    return { url: url.href, contentType: String(res.headers['content-type'] || ''), body: binary ? buf : buf.toString('utf8') };
   }
   throw new FetchError('Too many redirects.');
 }

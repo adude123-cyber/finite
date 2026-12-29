@@ -230,18 +230,15 @@ test('your week: time here, deliveries read, things done instead, days you poste
   assert.equal((await client().get('/api/me/week')).status, 401);
 });
 
-test('for now: the feed always carries the latest post from each person you follow', async () => {
-  const a = client(), b = client();
-  await signup(a, 'lark'); await signup(b, 'finch');
-  await post(b, { caption: 'Older' }); clock += 60_000;
-  await a.post('/api/follows', { username: 'finch' });
+test('deliveries: your circle in full, everyone else only their latest new post', async () => {
+  const me = client(), pal = client(), star = client();
+  await signup(me, 'robin'); await signup(pal, 'pal'); await signup(star, 'star');
+  await meet(me, pal);
+  await me.post('/api/follows', { username: 'star' });
   clock += 2 * 3600_000;
-  const first = (await a.get('/api/feed')).body;
-  const p = first.items.find((i) => i.post?.caption === 'Older');
-  assert.ok(p, 'shown as new first');
-  assert.ok(!first.latest.some((i) => i.post?.id === p.post.id), 'never listed twice');
-  await a.post('/api/views', { postId: p.post.id });
-  const again = (await a.get('/api/feed')).body;
-  assert.ok(again.latest.some((i) => i.post?.caption === 'Older'), 'still there once seen');
-  assert.ok(!(await client().get('/api/feed')).body?.latest);
+  for (let i = 1; i <= 3; i++) { for (const [c, n] of [[pal, 'Pal'], [star, 'Star']]) await post(c, { caption: `${n} ${i}` }); clock += 20 * 3600_000; }
+  clock += 7 * 3600_000; // daytime, not bedtime
+  const caps = posts((await me.get('/api/feed')).body);
+  assert.deepEqual(caps.filter((c) => c.startsWith('Star')), ['Star 3'], 'one latest post from someone you follow');
+  assert.ok(caps.filter((c) => c.startsWith('Pal')).length >= 2, 'your circle comes in full');
 });

@@ -26,7 +26,7 @@ const ICONS = {
   outside: '<circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.8" fill="none"/><path d="M3.5 12h17M12 3.5c2.6 2.4 3.6 5.3 3.6 8.5s-1 6.1-3.6 8.5c-2.6-2.4-3.6-5.3-3.6-8.5s1-6.1 3.6-8.5z" stroke="currentColor" stroke-width="1.5" fill="none"/>',
   post: '<rect x="3.5" y="3.5" width="17" height="17" rx="5" stroke="currentColor" stroke-width="1.8" fill="none"/><path d="M12 8v8M8 12h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
   you: '<circle cx="12" cy="8.5" r="3.8" stroke="currentColor" stroke-width="1.8" fill="none"/><path d="M4.5 20c1.2-3.6 4-5.4 7.5-5.4s6.3 1.8 7.5 5.4" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/>',
-  heart: '<path d="M12 20.5s-7.5-4.6-9.3-9.2C1.4 7.9 3.6 4.5 7 4.5c2 0 3.4 1.1 5 3 1.6-1.9 3-3 5-3 3.4 0 5.6 3.4 4.3 6.8-1.8 4.6-9.3 9.2-9.3 9.2z"/>',
+  heart: '<path d="M12 20.3 4.6 13a4.9 4.9 0 0 1 0-6.9 4.9 4.9 0 0 1 6.9 0l.5.5.5-.5a4.9 4.9 0 0 1 6.9 0 4.9 4.9 0 0 1 0 6.9z" stroke-linejoin="round" stroke-linecap="round"/>',
   instead: '<circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.8" fill="none"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
   search: '<circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.8" fill="none"/><path d="M16 16l4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
   settings: '<circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.8" fill="none"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
@@ -153,6 +153,7 @@ async function render() {
   cleanup = [];
   window.scrollTo(0, 0);
   document.documentElement.classList.remove('scrolled');
+  if (!document.querySelector('.ambience') && state.me) setAmbience(null);
 
   // Invite links and the Android share target arrive as real paths.
   if (location.pathname.startsWith('/i/')) { history.replaceState(null, '', '/#/join/' + location.pathname.split('/')[2]); }
@@ -219,7 +220,25 @@ async function render() {
   app.querySelector('h1')?.setAttribute('tabindex', '-1');
 }
 
-window.addEventListener('hashchange', render);
+/** Opening a post's comments: the photo carries over and the page slides up (View Transitions where supported). */
+let pendingTransition = false;
+function openWithTransition(e, id) {
+  if (!document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return; // plain link
+  e.preventDefault();
+  const card = e.currentTarget.closest('.post');
+  const photo = card?.querySelector('.slide');
+  if (photo) photo.style.viewTransitionName = 'vt-photo';
+  pendingTransition = true;
+  location.hash = `/p/${id}/comments`;
+}
+window.addEventListener('hashchange', () => {
+  if (pendingTransition && document.startViewTransition) {
+    pendingTransition = false;
+    document.documentElement.classList.add('vt-forward');
+    const t = document.startViewTransition(() => render());
+    t.finished.finally(() => document.documentElement.classList.remove('vt-forward'));
+  } else render();
+});
 
 // Time here today: counted from heartbeats only while the page is visible.
 setInterval(() => {
@@ -405,7 +424,7 @@ function postCard(post, { label, detail } = {}) {
       post.mine ? null : h('button', { class: 'icon-btn more', 'aria-label': 'More', onclick: () => postMenu(post) }, icon('more'))),
     carousel,
     h('div', { class: 'actions' }, heart,
-      post.canComment ? h('a', { class: 'icon-btn comment-btn', href: `#/p/${post.id}`, 'aria-label': post.hasComments ? 'Comments' : 'Comment' }, icon('comment')) : null,
+      post.canComment ? h('a', { class: 'icon-btn comment-btn', href: `#/p/${post.id}/comments`, 'aria-label': post.hasComments ? 'Comments' : 'Comment', onclick: (e) => openWithTransition(e, post.id) }, icon('comment')) : null,
       h('span', { class: 'spacer' }),
       post.mine && post.audience && post.audience !== 'followers' ? h('span', { class: 'aud' }, post.circle ? `Only ${post.circle}` : 'Circle only') : null),
     post.mine ? h('div', { class: 'likers' }, post.likers?.length ? `Liked by ${post.likers.map((l) => l.displayName).join(', ')}` : 'No likes yet. That’s fine.') : null,
@@ -426,16 +445,18 @@ function igAvatar(a, size) {
 
 function igCard(m, { label } = {}) {
   const a = m.account || { username: m.username, name: m.username };
-  const { carousel } = photoCarousel(m.photos, (i) => `Photo ${i + 1} from ${a.name}`);
+  const carousel = m.photos?.length ? photoCarousel(m.photos, (i) => `Photo ${i + 1} from ${a.name}`).carousel : null;
   const cap = m.caption && m.caption.length > 600 ? m.caption.slice(0, 600).trimEnd() + '…' : m.caption;
+  const where = `${m.handle || a.handle || `@${a.username}`} · ${m.platformName || a.platformName || 'Instagram'}`;
   return h('article', { class: 'post ig-post' },
     h('header', {},
       h('a', { class: 'who', href: `#/ig/${encodeURIComponent(a.username)}` }, igAvatar(a, 34),
         h('div', { class: 'who-text' },
           h('div', { class: 'name-line' }, h('span', { class: 'name' }, a.name), h('span', { class: 'time' }, ago(m.date))),
-          h('div', { class: 'sub' }, label ? h('span', { class: 'tag' }, label) : null, h('span', {}, `@${a.username} · Instagram`))))),
+          h('div', { class: 'sub' }, label ? h('span', { class: 'tag' }, label) : null, h('span', {}, where))))),
     carousel,
-    captionEl(a.name, cap));
+    carousel ? captionEl(a.name, cap) : h('p', { class: 'text-post' }, cap),
+    m.permalink ? h('div', { class: 'src-link' }, out(m.permalink, `View on ${m.platformName || 'Instagram'} ↗`)) : null);
 }
 
 function igFollowButton(username, following, after) {
@@ -444,7 +465,7 @@ function igFollowButton(username, following, after) {
     b.disabled = true;
     try {
       if (following) await api('DELETE', `/api/ig/follows/${encodeURIComponent(username)}`);
-      else { await api('POST', '/api/ig/follows', { username }); toast(`Following @${username}. Their latest post is in your next delivery.`); }
+      else { await api('POST', '/api/ig/follows', { username }); toast('Following. Their latest post is in your next delivery.'); }
       following = !following; b.textContent = following ? 'Following' : 'Follow'; b.classList.toggle('primary', !following);
       after?.(following);
     } catch (e) { toast(e.message); } finally { b.disabled = false; }
@@ -461,17 +482,104 @@ async function IgProfilePage(username) {
   catch { try { const l = await api('GET', `/api/ig/lookup?username=${encodeURIComponent(username)}`); d = { account: l.account, following: l.following, posts: l.recent }; } catch (e) { put(body, h('p', { class: 'muted' }, e.message)); return page; } }
   const a = d.account;
   put(body, h('div', { class: 'profile-head' }, igAvatar(a, 76), h('div', { style: { flex: 1, minWidth: 0 } },
-    h('h1', {}, a.name), h('div', { class: 'muted small' }, `@${a.username} · on Instagram`), a.bio ? h('p', {}, a.bio) : null)),
+    h('h1', {}, a.name), h('div', { class: 'muted small' }, `${a.handle || `@${a.username}`} · on ${a.platformName || 'Instagram'}`), a.bio ? h('p', {}, a.bio) : null)),
     h('div', { class: 'row', style: { marginBottom: '6px' } }, igFollowButton(a.username, d.following)),
     h('p', { class: 'hint' }, 'A public Instagram account. Their new photos come with your hourly deliveries. You don’t need an Instagram account for this.'));
   page.append(h('div', { class: 'feed' }, d.posts.map((m) => igCard({ ...m, account: a }))));
-  if (!d.posts.length) put(body, h('p', { class: 'muted center' }, 'No photos yet. Videos and Reels aren’t shown on Finite.'));
+  if (!d.posts.length) put(body, h('p', { class: 'muted center' }, 'Nothing to show yet. Finite shows photos and words, not videos.'));
   return page;
 }
 
 // ---------- the feed ----------
 
 /** Your circle across the top of Home. A ring means something new in this delivery. Your circle only: no suggestions, ever. */
+/** The end of the feed: an open ring draws itself closed-but-not-quite, then the words fade in. */
+function endRing() {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 64 64'); svg.setAttribute('class', 'end-ring'); svg.setAttribute('aria-hidden', 'true');
+  const c = document.createElementNS(NS, 'circle');
+  c.setAttribute('cx', 32); c.setAttribute('cy', 32); c.setAttribute('r', 24); c.setAttribute('pathLength', 100);
+  svg.append(c);
+  const io = new IntersectionObserver((es) => {
+    for (const e of es) if (e.isIntersecting) { e.target.closest('.delivery-end')?.classList.add('arrived'); io.disconnect(); }
+  }, { threshold: 0.6 });
+  requestAnimationFrame(() => io.observe(svg));
+  onLeave(() => io.disconnect());
+  return svg;
+}
+
+// ---------- weather & light, gently reflected in the app ----------
+function wxKind(code) {
+  if (code == null) return null;
+  if ([71, 73, 75, 77, 85, 86].includes(code)) return 'snow';
+  if (code >= 95) return 'storm';
+  if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) return 'rain';
+  if (code === 45 || code === 48) return 'fog';
+  if (code <= 1) return 'clear';
+  return 'cloud';
+}
+function dayPhase(sun, now = Date.now()) {
+  if (!sun?.sunrise || !sun?.sunset) return 'day';
+  if (now < sun.sunrise - 30 * 60_000 || now > sun.sunset + 40 * 60_000) return 'night';
+  if (Math.abs(now - sun.sunset) < 60 * 60_000 || Math.abs(now - sun.sunrise) < 40 * 60_000) return 'golden';
+  return 'day';
+}
+/** A faint tint (and, unless reduced motion, slow rain or snow) at the top of every screen. */
+function setAmbience(t) {
+  const el = document.documentElement;
+  let a = null;
+  if (t?.weather || t?.sun) a = { wx: wxKind(t.weather?.code), phase: dayPhase(t.sun) };
+  if (a) localStorage.setItem('finite-ambience', JSON.stringify({ ...a, at: Date.now() }));
+  else { try { const c = JSON.parse(localStorage.getItem('finite-ambience') || 'null'); if (c && Date.now() - c.at < 3 * 3600_000) a = c; } catch { /* none */ } }
+  el.dataset.wx = a?.wx || ''; el.dataset.phase = a?.phase || '';
+  if (!document.querySelector('.ambience')) document.body.prepend(h('div', { class: 'ambience', 'aria-hidden': 'true' }));
+}
+const WX_ICONS = {
+  clear: '<circle cx="12" cy="12" r="4.2"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/>',
+  night: '<path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/>',
+  cloud: '<path d="M7 18h10a4 4 0 0 0 .6-7.95A5.5 5.5 0 0 0 7.1 9.5 4.3 4.3 0 0 0 7 18z"/>',
+  rain: '<path d="M7 14h10a4 4 0 0 0 .6-7.95A5.5 5.5 0 0 0 7.1 5.5 4.3 4.3 0 0 0 7 14z"/><path d="M9 17l-1 3M13 17l-1 3M17 17l-1 3"/>',
+  snow: '<path d="M7 14h10a4 4 0 0 0 .6-7.95A5.5 5.5 0 0 0 7.1 5.5 4.3 4.3 0 0 0 7 14z"/><path d="M9 18h.01M13 19h.01M17 18h.01"/>',
+  storm: '<path d="M7 14h10a4 4 0 0 0 .6-7.95A5.5 5.5 0 0 0 7.1 5.5 4.3 4.3 0 0 0 7 14z"/><path d="M12.5 15l-2 3.5h3l-2 3.5"/>',
+  fog: '<path d="M4 9h16M6 13h12M4 17h16"/>',
+};
+function wxIcon(kind, night) {
+  const k = kind === 'clear' && night ? 'night' : kind || 'cloud';
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('class', 'wx-icon'); svg.setAttribute('aria-hidden', 'true');
+  svg.innerHTML = WX_ICONS[k]; // constant markup above, never user data
+  return svg;
+}
+
+/** Today, folded into one quiet line. Tap it for the full card. */
+function todayLine(t) {
+  if (!t || !t.show) return null;
+  if (!t.setUp && !t.headlines.length) return h('a', { class: 'today-line', href: '#/today' }, wxIcon('cloud'), h('span', { class: 'tl-text' }, 'Add your weather and your day'), h('span', { class: 'chev' }, '›'));
+  const w = t.weather;
+  const now = Date.now();
+  const ev = t.events.find((e) => !e.allDay && e.start > now) || t.events.find((e) => e.allDay);
+  return h('button', { class: 'today-line', type: 'button', 'aria-label': 'Open today', onclick: () => todaySheet(t) },
+    w ? wxIcon(wxKind(w.code), dayPhase(t.sun) === 'night') : null,
+    w ? h('b', { class: 'tl-temp' }, `${w.temp}°`) : h('b', {}, 'Today'),
+    h('span', { class: 'tl-text' }, ev ? `${ev.allDay ? 'Today' : timeFmt(ev.start)} · ${ev.title}` : w?.rainAt ? `Rain around ${timeFmt(w.rainAt)}` : w?.text || t.place || ''),
+    h('span', { class: 'chev', 'aria-hidden': 'true' }, '›'));
+}
+function todaySheet(t) {
+  document.querySelector('.sheet-bg')?.remove();
+  const close = () => bg.remove();
+  const bg = h('div', { class: 'sheet-bg', onclick: (e) => { if (e.target === bg) close(); } },
+    h('div', { class: 'sheet today-sheet', role: 'dialog', 'aria-label': 'Today' }, h('div', { class: 'grabber', 'aria-hidden': 'true' }), TodayCard(t),
+      h('button', { class: 'btn ghost block', onclick: close }, 'Close')));
+  document.body.append(bg);
+}
+/** Wide screens: your circle as a simple list beside the feed. */
+function asideCircle(friends) {
+  if (!friends.length) return h('a', { class: 'card aside-empty', href: '#/circle' }, 'Your circle is the people you actually know. Add them in person →');
+  return h('section', { class: 'card aside-circle' }, h('div', { class: 'today-head' }, h('b', {}, 'Your circle'), h('a', { class: 'hint', href: '#/circle', style: { marginLeft: 'auto' } }, 'See all')),
+    friends.slice(0, 8).map((f) => h('a', { class: 'aside-person', href: `#/u/${encodeURIComponent(f.username)}` }, avatar(f, 32), h('span', {}, f.displayName))));
+}
+
 function circleRow(friends, items, me) {
   const firstPost = new Map();
   for (const it of items) if (it.post && it.kind !== 'memory' && !firstPost.has(it.post.author.username)) firstPost.set(it.post.author.username, it.post.id);
@@ -490,15 +598,6 @@ function circleRow(friends, items, me) {
 }
 
 /** The delivery: posts newest first, each counted once it's really been on screen. */
-/** For now: the latest post from each person and account you follow, under anything new. */
-function latestSection(f, hasNew) {
-  if (!f.latest?.length) return null;
-  return h('section', { class: 'latest-sec' },
-    h('div', { class: 'delivery-head' }, h('div', {}, h('h2', {}, hasNew ? 'Latest from everyone' : 'Latest posts'),
-      h('div', { class: 'hint' }, 'The newest post from each person you follow, newest first'))),
-    f.latest.map((it) => it.kind === 'ig' ? igCard(it.ig, { label: null }) : postCard(it.post, { label: null })));
-}
-
 function deliveryItems(f, list) {
   const timers = new Map();
   const io = new IntersectionObserver((entries) => {
@@ -547,15 +646,18 @@ async function HomePage() {
   const [f, friends, me, t, ins] = await Promise.all([api('GET', '/api/feed'), api('GET', '/api/friends').catch(() => []), api('GET', '/api/me'),
     api('GET', '/api/today').catch(() => null), api('GET', '/api/instead').catch(() => null)]);
   state.me = me;
+  setAmbience(t);
   const page = h('div', { class: 'home-page' }, topbar(null, { right: h('div', { class: 'row', style: { gap: '4px', flexWrap: 'nowrap' } },
     f.testMode ? h('span', { class: 'pill', title: 'No deliveries: posts show right away' }, 'Test mode') : null,
     h('a', { class: 'icon-btn', href: '#/search', 'aria-label': 'Search people and accounts' }, icon('search'))) }));
   const list = h('div', { class: 'feed' });
-  page.append(list);
+  // Wide screens: the full Today card and your circle sit beside the feed instead of above it.
+  const aside = h('aside', { class: 'home-aside', 'aria-label': 'Today' }, TodayCard(t), asideCircle(friends));
+  page.append(h('div', { class: 'home-grid' }, list, aside));
   if (me.toConfirm) list.append(h('a', { class: 'notice', href: '#/circle' }, `${me.toConfirm} ${me.toConfirm === 1 ? 'person is' : 'people are'} waiting for you to confirm they’re in your circle →`));
   list.append(circleRow(friends, f.items, me));
-  const todayEl = TodayCard(t, { compact: true });
-  if (todayEl) list.append(h('div', { class: 'today-slot' }, todayEl));
+  const line = todayLine(t);
+  if (line) list.append(h('div', { class: 'today-line-slot' }, line));
 
   if (f.state === 'bedtime') {
     list.append(endCard('Finite is resting.', `Back at ${timeFmt(f.until)}. Sleep well. Your circle is still here if you need them.`, f));
@@ -568,19 +670,15 @@ async function HomePage() {
       h('b', {}, `That’s ${n} visits in the last hour.`),
       h('p', {}, `Nothing new arrives until ${f.nextDelivery ? timeFmt(f.nextDelivery) : 'the top of the hour'}. Maybe the urge is boredom, not missing out?`),
       h('a', { class: 'btn small', href: '#/instead' }, 'Find something to do instead')));
-    const latest = latestSection(f, false);
-    if (latest) list.append(latest);
     list.append(quoteBlock(f));
     return page;
   }
   const people = new Set(posts.map((i) => i.post?.author?.username || i.ig?.username)).size;
-  list.append(h('div', { class: 'delivery-head' },
-    h('div', {}, h('h2', {}, f.testMode ? 'Everything new' : `${timeFmt(f.lastDelivery)} delivery`),
-      h('div', { class: 'hint' }, posts.length ? `${posts.length} post${posts.length === 1 ? '' : 's'} from ${people} ${people === 1 ? 'person' : 'people'}, newest first` : 'Nothing new this hour')),
-    f.testMode || !posts.length ? null : h('span', { class: 'hint' }, `Next ${timeFmt(f.nextDelivery)}`)));
+  list.append(h('header', { class: 'dhead' },
+    h('span', { class: 'dhead-kicker' }, f.testMode ? 'Everything new' : `${timeFmt(f.lastDelivery)} delivery`),
+    h('h2', {}, posts.length ? `${posts.length} new post${posts.length === 1 ? '' : 's'}` : 'Nothing new'),
+    h('span', { class: 'hint' }, posts.length ? `from ${people} ${people === 1 ? 'person' : 'people'} · newest first${f.testMode ? '' : ` · next at ${timeFmt(f.nextDelivery)}`}` : '')));
   deliveryItems(f, list);
-  const latest = latestSection(f, posts.length > 0);
-  if (latest) list.append(latest);
 
   // The end of this delivery.
   const done = h('button', { class: 'btn primary', onclick: async () => {
@@ -591,7 +689,7 @@ async function HomePage() {
   } }, 'I’m done');
   const quote = QUOTES[Math.floor(Date.now() / 3600_000) % QUOTES.length];
   list.append(h('section', { class: 'delivery-end' },
-    h('div', { class: 'ring', 'aria-hidden': 'true' }),
+    endRing(),
     h('p', { class: 'tiny' }, posts.length ? 'You’re all caught up' : 'Nothing new right now'),
     h('figure', { class: 'end-quote' }, h('blockquote', {}, quote.q), h('figcaption', { class: 'muted' }, '— ', quote.by, quote.src ? `, ${quote.src}` : '')),
     h('p', { class: 'muted' }, f.testMode ? 'Test mode: deliveries are off, so posts show up right away.' : `When you leave, the next delivery comes at ${f.nextDelivery ? timeFmt(f.nextDelivery) : 'the top of the hour'}. Your circle is always open.`),
@@ -952,9 +1050,14 @@ async function ComposePage(params) {
   const caption = h('textarea', { placeholder: 'Write a caption…', maxLength: 280, rows: 3, 'aria-label': 'Caption' });
   const count = h('div', { class: 'hint' }, '0/280');
   caption.addEventListener('input', () => { count.textContent = `${caption.value.length}/280`; });
-  const audience = !album && !insteadItem ? h('select', { 'aria-label': 'Who sees it' },
-    h('option', { value: 'followers' }, 'Followers and your circle'), h('option', { value: 'circle' }, 'Only your circle'),
-    circles.mine.map((c) => h('option', { value: `g${c.id}` }, `Only ${c.name}`))) : null;
+  // Who sees it: chips, not a dropdown.
+  let audience = null;
+  if (!album && !insteadItem) {
+    const opts = [['followers', 'Followers & circle'], ['circle', 'Circle only'], ...circles.mine.map((c) => [`g${c.id}`, c.name])];
+    audience = h('div', { class: 'aud-chips', role: 'radiogroup', 'aria-label': 'Who sees it' }, opts.map(([v, label], i) => h('button', { type: 'button', role: 'radio', class: 'chip', 'aria-pressed': String(i === 0), 'aria-checked': String(i === 0), 'data-v': v,
+      onclick: (e) => { for (const b of audience.children) { const on = b === e.currentTarget; b.setAttribute('aria-pressed', String(on)); b.setAttribute('aria-checked', String(on)); } audience.value = v; } }, label)));
+    audience.value = 'followers';
+  }
   const err = h('div', { class: 'error' });
   const bar = h('div', { class: 'progressbar hidden' }, h('i', { style: { width: '0%' } }));
   const share = h('button', { class: 'btn primary block', disabled: true }, album ? 'Add to album' : 'Share');
@@ -965,11 +1068,11 @@ async function ComposePage(params) {
       draw();
     } }, k)));
 
-  const empty = h('div', { class: 'center', style: { padding: '48px 0' } },
+  const empty = h('div', { class: 'compose-empty' },
     h('h1', {}, insteadItem ? insteadItem.text : album ? 'Add to the album' : 'Today’s post'),
     h('p', { class: 'muted' }, insteadItem ? 'Show your circle what you did instead of scrolling. It arrives with the next delivery and doesn’t use your daily post.' :
-      album ? 'Additions arrive with the next delivery and don’t count as your daily post.' : 'One a day, up to 10 photos. It arrives with the next delivery for your followers and your circle.'),
-    h('button', { class: 'btn primary', onclick: () => fileInput.click() }, 'Choose photos'));
+      album ? 'Additions arrive with the next delivery and don’t count as your daily post.' : 'One a day, up to 10 photos. It arrives with the next delivery.'),
+    h('button', { class: 'drop-zone', type: 'button', onclick: () => fileInput.click() }, icon('post'), h('b', {}, 'Add photos'), h('span', { class: 'hint' }, 'Up to 10 · you’ll crop them next')));
   const editor = h('div', { class: 'hidden' });
 
   const cur = () => photos[sel];
@@ -986,8 +1089,9 @@ async function ComposePage(params) {
       const c = h('canvas');
       E.drawPreview(c, ph.bmp, E.ASPECTS[aspect], ph.crop, 160);
       return h('div', { class: 't' + (i === sel ? ' sel' : '') },
-        h('button', { class: 'heart', style: { padding: 0 }, 'aria-label': `Photo ${i + 1}`, 'aria-pressed': String(i === sel), onclick: () => { sel = i; draw(); } }, c));
-    }), photos.length < 10 ? h('button', { class: 'btn', style: { height: '90px', width: '72px', borderRadius: '8px' }, 'aria-label': 'Add photos', onclick: () => fileInput.click() }, '+') : null);
+        h('button', { class: 't-pick', 'aria-label': `Photo ${i + 1}`, 'aria-pressed': String(i === sel), onclick: () => { sel = i; draw(); } }, c),
+        i === sel ? h('button', { class: 't-x', 'aria-label': 'Remove this photo', onclick: () => remove.click() }, '×') : null);
+    }), photos.length < 10 ? h('button', { class: 't-add', 'aria-label': 'Add photos', onclick: () => fileInput.click() }, '+') : null);
   }
   const setCrop = (next) => { const ph = cur(); ph.crop = E.clampCrop(ph.bmp.width, ph.bmp.height, E.ASPECTS[aspect], next); E.drawPreview(canvas, ph.bmp, E.ASPECTS[aspect], ph.crop); };
   zoom.addEventListener('input', () => setCrop({ ...cur().crop, zoom: Number(zoom.value) }));
@@ -1017,7 +1121,7 @@ async function ComposePage(params) {
   stage.addEventListener('pointerup', up); stage.addEventListener('pointercancel', up);
   stage.addEventListener('wheel', (e) => { if (!photos.length) return; e.preventDefault(); setCrop({ ...cur().crop, zoom: Math.min(4, Math.max(1, cur().crop.zoom * (e.deltaY < 0 ? 1.06 : 1 / 1.06))) }); zoom.value = cur().crop.zoom; }, { passive: false });
 
-  const remove = h('button', { class: 'btn ghost danger', onclick: () => {
+  const remove = h('button', { class: 'btn ghost danger hidden', onclick: () => {
     photos.splice(sel, 1); sel = Math.max(0, sel - 1);
     if (!photos.length) { editor.classList.add('hidden'); empty.classList.remove('hidden'); share.disabled = true; } else draw();
   } }, 'Remove photo');
@@ -1050,13 +1154,14 @@ async function ComposePage(params) {
     } catch (e) { err.textContent = e.message; share.disabled = false; }
   });
 
-  editor.append(stage,
-    h('div', { class: 'cropbar' }, aspectSeg, h('label', { class: 'zoom' }, h('span', { class: 'hint' }, 'Zoom'), zoom)),
-    h('p', { class: 'hint center', style: { margin: '6px 0 0' } }, 'Drag the photo to choose what’s in the frame.'),
+  aspectSeg.classList.add('aspect-float');
+  editor.classList.add('compose-editor');
+  editor.append(h('div', { class: 'stage-wrap' }, stage, aspectSeg),
+    h('div', { class: 'zoom-row' }, h('span', { class: 'hint' }, 'Drag to frame'), zoom),
     tray, remove,
-    h('div', { class: 'field', style: { marginTop: '14px' } }, caption, count),
-    audience ? h('div', { class: 'field' }, audience) : null,
-    err, bar, h('div', { style: { height: '10px' } }), share);
+    h('div', { class: 'caption-row' }, avatar(me.user, 36), h('div', { class: 'caption-box' }, caption, count)),
+    audience ? h('div', { class: 'aud-row' }, h('span', { class: 'hint' }, 'Who sees it'), audience) : null,
+    err, h('div', { class: 'share-bar' }, bar, share));
   put(body, fileInput, empty, editor);
   return page;
 }
@@ -1113,7 +1218,7 @@ async function ProfilePage(username, self) {
       rel === 'following' ? h('button', { class: 'btn', onclick: unfollow }, 'Following ✓') :
         rel === 'requested' ? h('button', { class: 'btn', onclick: unfollow }, 'Requested · cancel') :
           h('button', { class: 'btn primary', onclick: follow }, data.followMode === 'open' ? 'Follow' : 'Ask to follow')),
-      rel === 'following' ? h('p', { class: 'hint' }, 'Their new posts come with your deliveries. Only their circle can comment.') :
+      rel === 'following' ? h('p', { class: 'hint' }, 'Just their latest post here, and in your deliveries. If you know each other, add each other to your circles in person to see everything.') :
         h('p', { class: 'hint' }, 'Follow to see their posts. To be in each other’s circle, meet up and scan their code.'));
   }
   if (!data.posts.length) put(body, h('p', { class: 'muted center', style: { padding: '30px 0' } }, self ? 'Your posts will live here. Share today’s, or bring your old photos from Instagram or Facebook.' : rel === 'none' || rel === 'requested' ? '' : 'Nothing here yet.'));
@@ -1184,8 +1289,11 @@ async function PostPage(id) {
     const back = page.firstChild.firstChild;
     back.setAttribute('href', p.mine ? '#/you' : `#/u/${encodeURIComponent(p.author.username)}`);
     if (history.length > 1) back.addEventListener('click', (e) => { e.preventDefault(); history.back(); });
-    page.append(postCard(p, { detail: true }));
+    const card = postCard(p, { detail: true });
+    page.append(card);
+    if (document.documentElement.classList.contains('vt-forward')) { const sl = card.querySelector('.slide'); if (sl) sl.style.viewTransitionName = 'vt-photo'; }
     if (p.canComment) page.append(...await commentsBox(p));
+    if (route().endsWith('/comments')) requestAnimationFrame(() => setTimeout(() => page.querySelector('.comments')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 380));
   } catch (e) {
     page.append(h('div', { class: 'page' }, h('p', {}, e.message)));
   }
@@ -1482,7 +1590,7 @@ async function PeoplePage(tab) {
         small('Following', async (e) => { await api('DELETE', `/api/follows/${x.id}`); e.target.textContent = 'Follow'; e.target.classList.add('primary'); e.target.onclick = async () => { await api('POST', '/api/follows', { userId: x.id }); render(); }; })))));
     for (const a of igf.following) {
       const li = h('li', {}, h('a', { class: 'prow', href: `#/ig/${encodeURIComponent(a.username)}` }, igAvatar(a, 52),
-        h('div', { class: 'pwho' }, h('div', { class: 'pname' }, a.username), h('div', { class: 'psub' }, `${a.name} · Instagram`))), igFollowButton(a.username, true));
+        h('div', { class: 'pwho' }, h('div', { class: 'pname' }, a.name), h('div', { class: 'psub' }, `${a.handle || `@${a.username}`} · ${a.platformName || 'Instagram'}`))), igFollowButton(a.username, true));
       li.dataset.k = `${a.username} ${a.name}`.toLowerCase();
       list.append(li);
     }
@@ -1581,10 +1689,10 @@ async function SearchPage() {
   const body = h('div', { class: 'page' });
   page.append(body);
   const igOn = (await api('GET', '/api/ig/follows').catch(() => ({}))).enabled;
-  const q = h('input', { type: 'search', class: 'psearch', placeholder: igOn ? 'Name, username or @instagram' : 'Name or username', autocapitalize: 'none', autocomplete: 'off', 'aria-label': 'Search people' });
+  const q = h('input', { type: 'search', class: 'psearch', placeholder: 'Name, @handle or a link', autocapitalize: 'none', autocomplete: 'off', 'aria-label': 'Search people' });
   const results = h('ul', { class: 'plist' });
   const igBox = h('div', { class: 'ig-box' });
-  const hint = h('p', { class: 'hint' }, igOn ? 'Find people on Finite, or follow a public Instagram account (a shop, a band, a creator) by its exact username. No Instagram login needed.' : 'Search for someone you know. Finite never suggests people or shows who’s popular.');
+  const hint = h('p', { class: 'hint' }, igOn || true ? 'Find people on Finite, or follow public accounts elsewhere: Instagram, Bluesky (name.bsky.social), Mastodon (@name@server), Tumblr, Flickr, Reddit (u/name) or any blog with a feed. Paste a link or a handle. No logins needed. X, TikTok, Threads and Facebook don’t allow it.' : 'Search for someone you know. Finite never suggests people or shows who’s popular.');
   let timer, last = '';
   const run = async () => {
     const term = q.value.trim();
@@ -1597,19 +1705,21 @@ async function SearchPage() {
       h('a', { class: 'prow', href: `#/u/${encodeURIComponent(x.username)}` }, avatar(x, 48), h('div', { class: 'pwho' }, h('div', { class: 'pname' }, x.username), h('div', { class: 'psub' }, x.displayName))), relButton(x)))]
       : [h('li', { class: 'pempty' }, r.error || 'No one on Finite by that name.')]));
     igBox.replaceChildren();
-    if (igOn && /^@?[\w.]{1,30}$/.test(term)) {
-      const name = term.replace(/^@/, '').toLowerCase();
+    const rv = await api('GET', `/api/ig/resolve?q=${encodeURIComponent(term)}`).catch(() => ({ candidates: [] }));
+    if (term !== last) return;
+    if (rv.unsupported) igBox.append(h('p', { class: 'hint' }, `${rv.unsupported} doesn’t let anyone follow accounts without an account of their own, so Finite can’t show it.`));
+    for (const c of rv.candidates) {
       igBox.append(h('button', { class: 'ig-look', onclick: async (e) => {
-        e.currentTarget.disabled = true;
+        const btn = e.currentTarget; btn.disabled = true; btn.querySelector('.look-txt').textContent = 'Looking…';
         try {
-          const l = await api('GET', `/api/ig/lookup?username=${encodeURIComponent(name)}`);
+          const l = await api('GET', `/api/ig/lookup?username=${encodeURIComponent(c.key)}`);
           const a = l.account;
-          igBox.replaceChildren(h('div', { class: 'psection' }, 'On Instagram'), h('div', { class: 'ig-result' },
-            h('a', { class: 'prow', href: `#/ig/${encodeURIComponent(a.username)}` }, igAvatar(a, 48), h('div', { class: 'pwho' }, h('div', { class: 'pname' }, a.username), h('div', { class: 'psub' }, a.name))),
+          btn.replaceWith(h('div', {}, h('div', { class: 'psection' }, `On ${c.platformName}`), h('div', { class: 'ig-result' },
+            h('a', { class: 'prow', href: `#/ig/${encodeURIComponent(a.username)}` }, igAvatar(a, 48), h('div', { class: 'pwho' }, h('div', { class: 'pname' }, a.name), h('div', { class: 'psub' }, a.handle))),
             igFollowButton(a.username, l.following)),
-            l.recent.length ? h('div', { class: 'ig-thumbs' }, l.recent.slice(0, 3).map((m) => h('img', { src: m.photos[0].url, alt: '', loading: 'lazy' }))) : null);
-        } catch (x) { igBox.replaceChildren(h('p', { class: 'hint' }, x.message)); }
-      } }, h('span', { class: 'ig-at' }, '@'), h('span', {}, 'Look up ', h('b', {}, `@${name}`), ' on Instagram')));
+            l.recent.some((m) => m.photos.length) ? h('div', { class: 'ig-thumbs' }, l.recent.filter((m) => m.photos.length).slice(0, 3).map((m) => h('img', { src: m.photos[0].url, alt: '', loading: 'lazy' }))) : null));
+        } catch (x) { btn.replaceWith(h('p', { class: 'hint' }, x.message)); }
+      } }, h('span', { class: 'ig-at' }, '@'), h('span', { class: 'look-txt' }, 'Look up ', h('b', {}, c.label), ` on ${c.platformName}`)));
     }
   };
   q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 250); });

@@ -8,12 +8,11 @@ import * as F from './feeds.js';
 import * as I from './ideas.js';
 import * as T from './today.js';
 import * as Apps from './apps.js';
-import { createInstagram, normalizeUsername, IgError } from './instagram.js';
+import { createInstagram, normalizeKey, normalizeUsername, IgError } from './instagram.js';
+import { parseHandle, PLATFORM_NAMES } from './platforms.js';
 
 const DAY = 86400_000;
 const SESSION_DAYS = 90;
-// For now, Home always shows the latest post from each person you follow under anything new. Set to false to go back to strictly finite deliveries.
-const SHOW_LATEST = process.env.FINITE_SHOW_LATEST !== '0';
 const MAX_PHOTOS = 10;
 const MAX_SOURCES = 12;
 const PER_SOURCE = 5;
@@ -54,7 +53,7 @@ export function inspectJpeg(buf) {
 export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch = false, openSignup = false, downloadURL = null, log = console.log,
   weatherBase = 'https://api.open-meteo.com', geoBase = 'https://geocoding-api.open-meteo.com', instantDelivery = false, instagram = {} } = {}) {
   const db = open(dataDir);
-  const ig = createInstagram({ db, config: instagram, ms: () => now().getTime() });
+  const ig = createInstagram({ db, config: instagram, ms: () => now().getTime(), fetcher: (u, o) => F.safeFetch(u, { ...o, allowPrivate: allowPrivateFetch }) });
   const igCache = path.join(dataDir, 'igcache');
   // Test mode: no deliveries. Friends' posts and Outside items show as soon as they exist.
   const RD = instantDelivery ? { lastDelivery: (n) => new Date(n.getTime() + 1), nextDelivery: () => null } : R;
@@ -174,19 +173,6 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
 
   // ---------- the feed ----------
 
-  /** For now: the latest post from each person and Instagram account you follow, so Home is never empty. */
-  function latestFromEach(u, skip = new Set()) {
-    const posts = q(`SELECT p.* FROM posts p
-      WHERE p.imported = 0 AND p.user_id != $me AND p.album_circle_id IS NULL AND ${VISIBLE_SQL}
-        AND p.id = (SELECT MAX(p2.id) FROM posts p2 WHERE p2.user_id = p.user_id AND p2.imported = 0 AND p2.album_circle_id IS NULL)
-      ORDER BY p.created_at DESC LIMIT 60`).all({ me: u.id })
-      .filter((p) => !skip.has(`p${p.id}`)).map((p) => ({ at: p.created_at, item: { kind: 'post', post: postDTO(p, u.id), label: 'Latest' } }));
-    const igs = q(`SELECT m.* FROM ig_follows f JOIN ig_media m ON m.username = f.username
-      WHERE f.user_id = ? AND m.posted_at = (SELECT MAX(m2.posted_at) FROM ig_media m2 WHERE m2.username = f.username)`).all(u.id)
-      .filter((m) => !skip.has(`i${m.id}`)).map((m) => ({ at: m.posted_at, item: { kind: 'ig', ig: { ...ig.mediaDTO(m), account: ig.account(m.username) }, label: 'Latest' } }));
-    return [...posts, ...igs].sort((a, b) => b.at - a.at).map((x) => x.item);
-  }
-
   function unseenDelivered(u, s, limit = 1000) {
     const t = ms();
     const ld = RD.lastDelivery(now(), u.tz, s.deliveries).getTime();
@@ -235,7 +221,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       const st = R.sessionState(row, t);
       if (st === 'ended') {
         if (row.ended_at == null) { row.ended_at = row.last_seen_at + R.SESSION_GRACE_MS; q('UPDATE feed_sessions SET ended_at = ? WHERE user_id = ? AND delivery_at = ?').run(row.ended_at, u.id, ld); }
-        return { ...base, state: 'waiting', items: [], latest: SHOW_LATEST ? latestFromEach(u) : [], summary: sessionSummary(u, row) };
+        return { ...base, state: 'waiting', items: [], summary: sessionSummary(u, row) };
       }
       if (st === 'new') q('INSERT INTO feed_sessions (user_id, delivery_at, started_at, last_seen_at) VALUES (?, ?, ?, ?)').run(u.id, ld, t, t);
       else q('UPDATE feed_sessions SET last_seen_at = ? WHERE user_id = ? AND delivery_at = ?').run(t, u.id, ld);
@@ -268,8 +254,22 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       ORDER BY m.posted_at DESC LIMIT 200`).all({ me: u.id, cut, since: ms() - R.FEED_WINDOW_MS })) {
       if (!igSeenNow.has(m.id)) stream.push({ at: m.posted_at, item: { kind: 'ig', ig: { ...ig.mediaDTO(m), account: ig.account(m.username) } } });
     }
+    // Your circle comes in full. Everyone else you follow: only their latest new post per delivery.
+    // At most DELIVERY_CAP posts in all (circle first, then newest), so following more never means scrolling more.
+    const circleIds = new Set(q('SELECT friend_id FROM friendships WHERE user_id = ?').all(u.id).map((r) => r.friend_id));
     stream.sort((a, b) => b.at - a.at);
-    for (const x of stream) items.push(x.item);
+    const seenAuthor = new Set(items.flatMap((i) => i.kind === 'post' && !circleIds.has(i.post.author.id) ? [`u:${i.post.author.id}`] : i.kind === 'ig' ? [`ig:${i.ig.username}`] : []));
+    const kept = [];
+    for (const x of stream) {
+      const it = x.item;
+      const inCircle = it.kind === 'post' && circleIds.has(it.post.author.id);
+      const key = it.kind === 'ig' ? `ig:${it.ig.username}` : `u:${it.post.author.id}`;
+      if (!inCircle) { if (seenAuthor.has(key)) continue; seenAuthor.add(key); }
+      kept.push({ ...x, inCircle });
+    }
+    const room = Math.max(0, R.DELIVERY_CAP - items.filter((i) => i.post || i.ig).length);
+    const chosen = new Set([...kept.filter((x) => x.inCircle), ...kept.filter((x) => !x.inCircle)].slice(0, room));
+    for (const x of kept) if (chosen.has(x)) items.push(x.item);
 
     // Sunday evening: up to 9 posts from your circle this week that you missed.
     const loc = R.local(n, u.tz);
@@ -293,8 +293,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       });
       if (mem) items.push({ kind: 'memory', ref: String(mem.id), yearsAgo: thisYear - R.local(new Date(mem.taken_at ?? mem.created_at), u.tz).y, post: postDTO(mem, u.id) });
     }
-    const shown = new Set(items.flatMap((i) => i.post ? [`p${i.post.id}`] : i.ig ? [`i${i.ig.id}`] : []));
-    return { ...base, state: items.some((i) => i.kind !== 'birthday') ? 'ok' : 'caughtup', items, latest: SHOW_LATEST ? latestFromEach(u, shown) : [] };
+    return { ...base, state: items.some((i) => i.kind !== 'birthday') ? 'ok' : 'caughtup', items };
   }
 
   /** "I'm done": spend this delivery now. */
@@ -1168,7 +1167,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
         ORDER BY COALESCE(p.taken_at, p.created_at) DESC LIMIT 600`).all({ owner: t.id, me: u.id });
     } else if (rel === 'following') {
       posts = q(`SELECT p.* FROM posts p WHERE p.user_id = ? AND p.album_circle_id IS NULL AND p.circle_id IS NULL AND p.audience = 'followers'
-        AND (p.imported = 1 OR p.created_at < ?) ORDER BY COALESCE(p.taken_at, p.created_at) DESC LIMIT 600`).all(t.id, ld);
+        AND p.imported = 0 AND p.created_at < ? ORDER BY p.created_at DESC LIMIT 1`).all(t.id, ld); // outside your circle: just their latest post
     }
     return {
       user: userDTO(t, u.id), isSelf: rel === 'self', relation: rel,
@@ -1190,14 +1189,27 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
 
   // ---------- public Instagram accounts (no Instagram login for the follower) ----------
 
-  const igName = (raw) => { const n = normalizeUsername(raw); if (!n) throw bad('That isn’t an Instagram username.'); return n; };
+  const igName = (raw) => { const n = normalizeKey(raw); if (!n) throw bad('That isn’t an account Finite can follow.'); return n; };
   const igCall = async (fn) => { try { return await fn(); } catch (e) { if (e instanceof IgError) throw new HttpError(e.status, e.message); throw e; } };
+  const followCount = (uid) => q('SELECT COUNT(*) AS n FROM ig_follows WHERE user_id = ?').get(uid).n + q("SELECT COUNT(*) AS n FROM follows WHERE follower_id = ? AND status = 'active'").get(uid).n;
   const igFollowing = (uid) => new Set(q('SELECT username FROM ig_follows WHERE user_id = ?').all(uid).map((r) => r.username));
+
+  /** What someone typed in search, as the accounts it could be on other platforms. Nothing is fetched yet. */
+  route('GET', '/api/ig/resolve', ({ url }) => {
+    const raw = String(url.searchParams.get('q') || '').trim().slice(0, 300);
+    const out = [];
+    const h = parseHandle(raw);
+    if (h?.unsupported) return { candidates: [], unsupported: h.unsupported };
+    if (h?.key) out.push({ key: h.key, platform: h.platform, platformName: PLATFORM_NAMES[h.platform], label: h.platform === 'rss' ? h.id.replace(/^https?:\/\//, '') : h.id });
+    const igu = normalizeUsername(raw);
+    if (igu && ig.enabled && !/^https?:/i.test(raw)) out.push({ key: igu, platform: 'ig', platformName: 'Instagram', label: `@${igu}` });
+    return { candidates: out };
+  });
 
   route('GET', '/api/ig/lookup', async ({ u, url }) => {
     const name = igName(url.searchParams.get('username'));
     const account = await igCall(() => ig.lookup(name));
-    return { account, recent: ig.recent(name, 6), following: igFollowing(u.id).has(name) };
+    return { account, recent: ig.recent(name, 3), following: igFollowing(u.id).has(name) };
   });
   route('GET', '/api/ig/follows', ({ u }) => ({
     enabled: ig.enabled,
@@ -1207,7 +1219,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
   route('POST', '/api/ig/follows', async ({ req, u }) => {
     const name = igName((await json(req)).username);
     if (!limiter.allow(`igfollow:${u.id}`, 60, DAY)) throw new HttpError(429, 'That’s a lot of new follows for one day.');
-    if (q('SELECT COUNT(*) AS n FROM ig_follows WHERE user_id = ?').get(u.id).n >= 500) throw bad('You follow 500 Instagram accounts already.');
+    if (followCount(u.id) >= R.FOLLOW_SOFT_CAP) throw bad(`You follow ${R.FOLLOW_SOFT_CAP} accounts already. Unfollow someone first: following more never makes Finite better.`);
     const account = await igCall(() => ig.lookup(name));
     q('INSERT OR IGNORE INTO ig_follows VALUES (?, ?, ?)').run(u.id, name, ms());
     return { account, following: true };
@@ -1220,7 +1232,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     const name = igName(decodeURIComponent(params.username));
     const account = ig.account(name);
     if (!account) throw new HttpError(404, 'Not found.');
-    return { account, following: igFollowing(u.id).has(name), posts: ig.recent(name, 12) };
+    return { account, following: igFollowing(u.id).has(name), posts: ig.recent(name, 1) }; // just their latest post
   });
 
   route('GET', '/api/search', ({ u, url }) => {
@@ -1241,6 +1253,9 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     const b = await json(req);
     const t = b.userId ? userById(Number(b.userId)) : q('SELECT * FROM users WHERE username = ?').get(String(b.username || '').replace(/^@/, ''));
     if (!t || t.id === u.id || blockedEither(u.id, t.id)) throw new HttpError(404, 'No one by that name.');
+    if (!q('SELECT 1 FROM follows WHERE follower_id = ? AND followee_id = ?').get(u.id, t.id) && followCount(u.id) >= R.FOLLOW_SOFT_CAP) {
+      throw bad(`You follow ${R.FOLLOW_SOFT_CAP} accounts already. Unfollow someone first: following more never makes Finite better.`);
+    }
     const status = t.follow_mode === 'open' ? 'active' : 'pending';
     q('INSERT INTO follows (follower_id, followee_id, status, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING').run(u.id, t.id, status, ms());
     return { relation: relation(u.id, t.id) };
@@ -1765,10 +1780,10 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     const send = (buf) => { res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400' }); res.end(buf); };
     if (fs.existsSync(file)) return send(fs.readFileSync(file));
     try {
-      const r = await fetch(src, { signal: AbortSignal.timeout(10_000) });
-      if (!r.ok || !/^image\//.test(r.headers.get('content-type') || '')) throw new Error('bad image');
-      const buf = Buffer.from(await r.arrayBuffer());
-      if (buf.length > 12 * 1024 * 1024) throw new Error('too big');
+      // SSRF-safe: other platforms' images can live on any server.
+      const r = await F.safeFetch(src, { binary: true, maxBytes: 12 * 1024 * 1024, allowPrivate: allowPrivateFetch || !!instagram?.allowAnyImageHost });
+      if (!/^image\//.test(r.contentType)) throw new Error('bad image');
+      const buf = r.body;
       fs.writeFileSync(file, buf);
       return send(buf);
     } catch {

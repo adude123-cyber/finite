@@ -156,6 +156,10 @@ export function effectiveSettings(stored, pending, now, tz) {
 }
 
 export const FEED_WINDOW_MS = 3 * 86400_000;
+/** At most this many posts in one delivery: your circle first, then the newest from everyone else. */
+export const DELIVERY_CAP = 30;
+/** Following more never means more scrolling, but past this Finite asks you to unfollow someone first. */
+export const FOLLOW_SOFT_CAP = 300;
 
 export function fmtMinutes(min) {
   const h = Math.floor(min / 60), m = min % 60;

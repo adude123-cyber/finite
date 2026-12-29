@@ -8,6 +8,9 @@
 //   professional account owned by whoever runs this Finite (public Creator and Business accounts only).
 // Both: exact username only, photos only (videos and Reels are skipped).
 
+import { fetchAccount, platformOf, handleOf, PLATFORM_NAMES, PlatformError } from './platforms.js';
+import { safeFetch } from './feeds.js';
+
 const USERNAME = /^[a-z0-9._]{1,30}$/;
 const FIELDS = 'username,name,biography,profile_picture_url,media.limit(12){id,caption,media_type,media_url,permalink,timestamp,children{media_type,media_url}}';
 const IMAGE_HOSTS = /(^|\.)(cdninstagram\.com|fbcdn\.net)$/i;
@@ -16,6 +19,24 @@ export const SYNC_EVERY_MS = 30 * 60_000;
 export function normalizeUsername(raw) {
   const u = String(raw ?? '').trim().replace(/^@/, '').replace(/^https?:\/\/(www\.)?instagram\.com\//i, '').split(/[/?#]/)[0].toLowerCase();
   return USERNAME.test(u) ? u : null;
+}
+
+/** An Instagram username, or a key for another platform ("bsky:…", "fedi:user@server", "rss:https://…"). */
+export function normalizeKey(raw) {
+  const s = String(raw ?? '').trim();
+  const m = s.match(/^(bsky|fedi|tumblr|flickr|reddit|rss):(.+)$/);
+  if (!m) return normalizeUsername(s);
+  const [, p, id] = m;
+  const ok = {
+    rss: () => /^https?:\/\/\S+$/i.test(id) && id.length < 500,
+    bsky: () => /^(([a-z0-9-]+\.)+[a-z]{2,}|did:plc:[a-z0-9]+)$/i.test(id),
+    fedi: () => /^[a-z0-9_.-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(id),
+    tumblr: () => /^[a-z0-9-]{1,32}$/i.test(id),
+    flickr: () => /^\d+@N\d\d$/i.test(id),
+    reddit: () => /^[a-z0-9_-]{3,20}$/i.test(id),
+  }[p]();
+  if (!ok) return null;
+  return `${p}:${p === 'rss' || p === 'flickr' ? id : id.toLowerCase()}`;
 }
 
 export class IgError extends Error {
@@ -41,7 +62,7 @@ export function parseEmbed(html) {
   try { return JSON.parse(JSON.parse(html.slice(i + key.length - 1, j + 1)))?.context ?? null; } catch { return null; }
 }
 
-export function createInstagram({ db, config = {}, ms = Date.now, fetchImpl = fetch }) {
+export function createInstagram({ db, config = {}, ms = Date.now, fetchImpl = fetch, fetcher = safeFetch }) {
   const graphOn = !!(config.token && config.userId);
   const embedOn = !graphOn && config.embed !== false;
   const enabled = graphOn || embedOn;
@@ -106,8 +127,13 @@ export function createInstagram({ db, config = {}, ms = Date.now, fetchImpl = fe
 
   /** Fetch one account and its recent photos, and store them. */
   async function refresh(username) {
-    if (!enabled) throw new IgError(503, 'Instagram search isn’t set up on this Finite yet.');
-    const a = graphOn ? await fromGraph(username) : await fromEmbed(username);
+    const other = platformOf(username) !== 'ig';
+    if (!other && !enabled) throw new IgError(503, 'Instagram search isn’t set up on this Finite yet.');
+    let a;
+    if (other) {
+      try { a = await fetchAccount(username, { fetcher, bskyBase: config.bskyBase }); }
+      catch (e) { if (e instanceof PlatformError) throw new IgError(e.status, e.message); throw new IgError(502, 'Couldn’t reach that site. Try again in a bit.'); }
+    } else a = graphOn ? await fromGraph(username) : await fromEmbed(username);
     const t = ms();
     q(`INSERT INTO ig_accounts (username, ig_id, name, bio, picture_url, fetched_at) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(username) DO UPDATE SET ig_id = excluded.ig_id, name = excluded.name, bio = excluded.bio, picture_url = excluded.picture_url, fetched_at = excluded.fetched_at`)
@@ -115,7 +141,8 @@ export function createInstagram({ db, config = {}, ms = Date.now, fetchImpl = fe
     const put = q(`INSERT INTO ig_media (id, username, caption, photos, permalink, posted_at, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET caption = excluded.caption, photos = excluded.photos, fetched_at = excluded.fetched_at`);
     for (const m of a.media.slice(0, 12)) {
-      if (!m.photos.length || !Number.isFinite(m.posted) || !m.posted) continue; // videos and Reels: Finite is photos only
+      if (!Number.isFinite(m.posted) || !m.posted) continue;
+      if (!m.photos.length && (!other || !String(m.caption || '').trim())) continue; // Instagram videos and Reels: photos only. Elsewhere, text posts are fine.
       put.run(String(m.id), username, String(m.caption ?? '').slice(0, 2200), JSON.stringify(m.photos.slice(0, 10)), m.permalink ?? null, m.posted, t);
     }
     return account(username);
@@ -123,13 +150,16 @@ export function createInstagram({ db, config = {}, ms = Date.now, fetchImpl = fe
 
   function account(username) {
     const a = q('SELECT * FROM ig_accounts WHERE username = ?').get(username);
-    return a ? { username: a.username, name: a.name || a.username, bio: a.bio, picture: a.picture_url ? `/igimg/a/${a.username}` : null } : null;
+    if (!a) return null;
+    const platform = platformOf(a.username);
+    return { username: a.username, name: a.name || handleOf(a.username), bio: a.bio, picture: a.picture_url ? `/igimg/a/${encodeURIComponent(a.username)}` : null,
+      platform, platformName: platform === 'ig' ? 'Instagram' : PLATFORM_NAMES[platform], handle: handleOf(a.username) };
   }
 
   /** Look someone up: cached for 30 minutes so a search doesn't hammer Instagram. */
   async function lookup(username) {
     const a = q('SELECT fetched_at FROM ig_accounts WHERE username = ?').get(username);
-    if (a && ms() - a.fetched_at < every) return account(username);
+    if (a && ms() - a.fetched_at < (platformOf(username) === 'ig' ? every : SYNC_EVERY_MS)) return account(username);
     return refresh(username);
   }
 
@@ -139,17 +169,20 @@ export function createInstagram({ db, config = {}, ms = Date.now, fetchImpl = fe
 
   function mediaDTO(m) {
     const photos = JSON.parse(m.photos);
-    return { id: m.id, username: m.username, caption: m.caption, permalink: m.permalink, date: m.posted_at,
+    const platform = platformOf(m.username);
+    return { id: m.id, username: m.username, platform, platformName: platform === 'ig' ? 'Instagram' : PLATFORM_NAMES[platform], handle: handleOf(m.username), caption: m.caption, permalink: m.permalink, date: m.posted_at,
       photos: photos.map((_, i) => ({ url: `/igimg/m/${encodeURIComponent(m.id)}/${i}`, alt: '' })) };
   }
 
   /** Keep every followed account fresh. Runs every 30 minutes from server.js. */
   async function syncAll() {
-    if (!enabled) return { synced: 0 };
-    const due = q('SELECT DISTINCT f.username FROM ig_follows f LEFT JOIN ig_accounts a ON a.username = f.username WHERE a.fetched_at IS NULL OR a.fetched_at < ?').all(ms() - every + 60_000);
-    let n = 0;
+    const due = q('SELECT DISTINCT f.username FROM ig_follows f LEFT JOIN ig_accounts a ON a.username = f.username WHERE a.fetched_at IS NULL OR a.fetched_at < ?').all(ms() - Math.min(every, SYNC_EVERY_MS) + 60_000);
+    let n = 0, igLimited = false;
     for (const { username } of due) {
-      try { await refresh(username); n++; } catch (e) { if (e.status === 429) break; }
+      const isIg = platformOf(username) === 'ig';
+      if (isIg && (!enabled || igLimited)) continue;
+      if (isIg && q('SELECT fetched_at FROM ig_accounts WHERE username = ?').get(username)?.fetched_at > ms() - every + 60_000) continue;
+      try { await refresh(username); n++; } catch (e) { if (e.status === 429 && isIg) igLimited = true; }
     }
     // Forget what nobody follows any more.
     db.exec(`DELETE FROM ig_media WHERE username NOT IN (SELECT username FROM ig_follows);
@@ -164,7 +197,9 @@ export function createInstagram({ db, config = {}, ms = Date.now, fetchImpl = fe
     if (kind === 'm') { const m = q('SELECT photos FROM ig_media WHERE id = ?').get(a); src = m ? JSON.parse(m.photos)[Number(b)] : null; }
     if (!src) return null;
     try { const u = new URL(src); if (config.allowAnyImageHost) return u.href; // tests only
-      return u.protocol === 'https:' && IMAGE_HOSTS.test(u.hostname) ? u.href : null; } catch { return null; }
+      if (u.protocol !== 'https:') return null;
+      if (platformOf(a.includes(':') || kind === 'a' ? a : (q('SELECT username FROM ig_media WHERE id = ?').get(a)?.username || '')) !== 'ig') return u.href; // other platforms: fetched SSRF-safe
+      return IMAGE_HOSTS.test(u.hostname) ? u.href : null; } catch { return null; }
   }
 
   return { enabled, mode: graphOn ? 'api' : embedOn ? 'embed' : null, lookup, refresh, account, recent, mediaDTO, syncAll, imageSource };

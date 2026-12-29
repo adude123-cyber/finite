@@ -128,3 +128,18 @@ People can follow a public Instagram account (a shop, a band, a creator) from Fi
 - **Official, if you set it up:** Meta's Business Discovery API through one Instagram professional account owned by whoever runs this Finite. Set `FINITE_IG_TOKEN` and `FINITE_IG_USER_ID` (and optionally `FINITE_IG_GRAPH`, default `https://graph.facebook.com/v23.0`). Only public Creator and Business accounts.
 
 Photos only (videos and Reels are skipped); private accounts can't be shown. Pictures are fetched by the server and cached in `DATA_DIR/igcache`, so people's phones never contact Instagram.
+
+## Following accounts on other platforms
+
+Search also accepts handles and links from other places. No developer account or login is needed for any of them; Finite reads only what each platform publishes for everyone:
+
+- **Bluesky**: `name.bsky.social` or a `bsky.app/profile/…` link (public AppView API)
+- **Mastodon** and other fediverse servers: `@name@server` or a profile link (public API, or the profile's RSS feed)
+- **Tumblr**: `name.tumblr.com` (RSS)
+- **Flickr**: a `flickr.com/photos/<id>@N00` link (public photo feed)
+- **Reddit**: `u/name` (RSS; Reddit sometimes refuses servers)
+- **Any blog or website** with an RSS or Atom feed: paste its link
+
+X/Twitter, TikTok, Threads, Facebook and Snapchat need an account or API key to read, so Finite says so instead.
+
+Deliveries stay small however much you follow: your circle comes in full, everyone else only with their latest new post, at most 30 posts per delivery, and following is capped at 300 accounts. Profiles of people outside your circle show just their latest post.
