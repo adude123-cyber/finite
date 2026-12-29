@@ -1078,3 +1078,8 @@ html[data-nav=back]::view-transition-new(root) { animation: navInLeft .3s cubic-
 @media (min-width: 700px) { .skeleton { max-width: 640px; margin: 0 auto; } }
 @media (prefers-reduced-motion: reduce) { .skel::after { animation: none; } }
 .offline-bar { position: fixed; z-index: 60; left: 50%; top: calc(8px + env(safe-area-inset-top)); transform: translateX(-50%); padding: 7px 14px; border-radius: 99px; font-size: .8rem; font-weight: 600; background: var(--ink); color: var(--paper); box-shadow: 0 6px 20px -8px rgb(0 0 0 / .4); }
+
+/* People lists sit in a card, like Settings rows */
+.plist:has(li) { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-card); padding: 4px 14px; }
+.plist li + li { border-top: 1px solid var(--line); }
+.plist li { padding: 10px 0; }
