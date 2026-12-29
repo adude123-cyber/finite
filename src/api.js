@@ -1158,7 +1158,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     const photos = q('SELECT id FROM photos WHERE post_id = ?').all(p.id);
     q('DELETE FROM posts WHERE id = ?').run(p.id);
     for (const ph of photos) fs.rmSync(path.join(photoDir, `${ph.id}.jpg`), { force: true });
-    q('DELETE FROM photos WHERE post_id IS NULL AND id IN (' + photos.map(() => '?').join(',') + ')').run(...photos.map((x) => x.id));
+    if (photos.length) q('DELETE FROM photos WHERE post_id IS NULL AND id IN (' + photos.map(() => '?').join(',') + ')').run(...photos.map((x) => x.id));
     return { ok: true };
   });
 

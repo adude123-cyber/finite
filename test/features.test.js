@@ -113,6 +113,7 @@ test('ask your circle: words-only questions, circle only, answered in comments',
   assert.equal(q1.canComment, true);
   assert.equal((await cy.get(`/api/posts/${r.body.id}`)).status, 404, 'followers don’t see circle questions');
   assert.equal((await ana.post('/api/posts', { kind: 'ask', caption: '?' })).status, 400);
+  assert.equal((await ana.del(`/api/posts/${r.body.id}`)).status, 200, 'a words-only post can be deleted');
 });
 
 test('slow letters: circle only, one a day to each person, delivered the next morning, no read receipts', async () => {

@@ -1,5 +1,5 @@
 // Caches only the app shell so Finite opens instantly. Never caches API data or photos.
-const CACHE = 'finite-shell-v31'; // bump when the app shell changes
+const CACHE = 'finite-shell-v32'; // bump when the app shell changes
 const SHELL = ['/', '/index.html', '/app.js', '/editor.js', '/import.js', '/qr.js', '/style.css', '/theme-apple.css', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
