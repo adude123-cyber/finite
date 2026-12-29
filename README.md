@@ -35,6 +35,12 @@ Fresh start: `rm -rf data && npm start`, then open the site; the first account b
 
 **Longform link**: pair the Longform Mac blocker with a 6-character code (Settings → Link your Mac). When you reach for a blocked feed on your Mac, Longform points you here instead, and your private Reach Interval appears on your profile.
 
+## iPhone and iPad app
+
+`ios/` holds a native SwiftUI app for iPhone and iPad that uses this same server: Home and deliveries, posts and
+comments, the composer with crop, Circle with the rotating QR code and a camera scanner, Letters, Instead, Phone down,
+Settings and Screen Time blocking. See [ios/README.md](ios/README.md) to build and test it with Xcode.
+
 ## Hosting
 
 Everything lives in `DATA_DIR` (SQLite database + photos). Back up that folder.
