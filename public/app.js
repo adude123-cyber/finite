@@ -483,7 +483,7 @@ async function IgProfilePage(username) {
   put(body, h('div', { class: 'profile-head' }, igAvatar(a, 76), h('div', { style: { flex: 1, minWidth: 0 } },
     h('h1', {}, a.name), h('div', { class: 'muted small' }, `${a.handle || `@${a.username}`} · on ${a.platformName || 'Instagram'}`), a.bio ? h('p', {}, a.bio) : null)),
     h('div', { class: 'row', style: { marginBottom: '6px' } }, igFollowButton(a.username, d.following)),
-    h('p', { class: 'hint' }, 'A public Instagram account. Their new photos come with your hourly deliveries. You don’t need an Instagram account for this.'));
+    h('p', { class: 'hint' }, `A public ${a.platformName || 'Instagram'} account. Their newest post comes with your next delivery. You don’t need a ${a.platformName || 'Instagram'} account for this.`));
   page.append(h('div', { class: 'feed' }, d.posts.map((m) => igCard({ ...m, account: a }))));
   if (!d.posts.length) put(body, h('p', { class: 'muted center' }, 'Nothing to show yet. Finite shows photos and words, not videos.'));
   return page;
@@ -1795,7 +1795,7 @@ async function PeoplePage(tab) {
       list.append(li);
     }
     if (!f.following.length && !f.requested.length && !igf.following.length) list.append(h('li', { class: 'pempty' }, 'You don’t follow anyone yet. People, shops, bands: their newest posts come once an hour.'));
-    put(body, h('a', { class: 'btn block', href: '#/search', style: { marginBottom: '12px' } }, igf.enabled ? 'Find people or Instagram accounts' : 'Find people to follow'));
+    put(body, h('a', { class: 'btn block', href: '#/search', style: { marginBottom: '12px' } }, 'Find people and accounts'));
   }
   put(body, filter, list);
   return page;
@@ -1883,7 +1883,7 @@ async function ScanPage(token) {
   return page;
 }
 
-/** Find people on Finite by name, or a public Instagram account by its exact username. Only what you typed for: never suggestions. */
+/** Find people on Finite by name, or public accounts on other platforms. Only what you typed for: never suggestions. */
 async function SearchPage() {
   const page = h('div', {}, topbar('Search', { back: '/' }));
   const body = h('div', { class: 'page' });
@@ -2447,13 +2447,13 @@ function LegalPage(which) {
       'Your account: name, username, a scrambled (hashed) password, optional bio, optional birthday (month and day only) and your time zone.',
       'What you share: your photos and captions, likes, comments, who is in your circle, who you follow and who follows you, groups and shared albums, plans and things you did instead.',
       'To run deliveries: which posts you have seen, when each delivery session started and ended, and how many minutes a day you spend in Finite (shown only to you, in Your week).',
-      'Your settings: bedtime, Today card choices (a town name for weather, calendar links you add, which apps you prefer) and Instagram accounts you follow through Finite.'),
+      'Your settings: bedtime, Today card choices (a town name for weather, calendar links you add, which apps you prefer) and the accounts on other platforms you follow through Finite.'),
     sec('What Finite does not collect',
       'No email or phone number. No GPS location: photos are re-encoded on your device, which removes location data before upload. No contacts, no advertising IDs, no ads, no tracking or analytics companies, and nothing is sold.'),
     sec('Who can see what',
       'Posts go to the audience you choose: your followers and circle, only your circle, or a group. Comments are seen only by the poster’s circle. Nobody sees follower, like or comment counts; only you see who liked your posts. Your week is only for you.'),
     sec('Other services Finite talks to',
-      'Weather comes from Open-Meteo using the town you typed. Calendar links you add are read by Finite’s server. Public Instagram accounts you follow are fetched by Finite’s server from Instagram’s public pages, and their pictures are cached there, so your phone never contacts Instagram. Finite isn’t affiliated with Instagram or Meta.'),
+      'Weather comes from Open-Meteo using the town you typed. Calendar links you add are read by Finite’s server. Public accounts you follow on Instagram, Bluesky, Mastodon, Tumblr, Flickr, Reddit or a blog are fetched by Finite’s server from what those sites publish for everyone, and their pictures are cached there, so your phone never contacts them. Finite isn’t affiliated with any of them.'),
     sec('Keeping and deleting',
       'Your data stays until you delete it. Deleting a post removes it and its photos. Settings → Delete account removes your account, posts, photos, comments, likes, follows and settings straight away. Login sessions expire after 90 days.'),
     sec('Safety',
@@ -2489,7 +2489,7 @@ function AboutPage() {
       li('No hashtags or suggested people', 'You find people by searching for them. Your circle is added only in person or by an invite you confirm.'),
       li('No streaks', 'Missing a day should feel like nothing, because it is.')),
     h('h2', {}, 'Privacy'),
-    h('p', { class: 'muted' }, 'No email, no tracking, no ads. Photos are re-encoded on your device, which removes location data, and only the people you shared them with can load them. Instagram pictures come through Finite’s server, so your phone never talks to Meta.')));
+    h('p', { class: 'muted' }, 'No email, no tracking, no ads. Photos are re-encoded on your device, which removes location data, and only the people you shared them with can load them. Pictures from other platforms come through Finite’s server, so your phone never talks to them.')));
 }
 
 // ---------- boot ----------

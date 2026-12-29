@@ -109,7 +109,8 @@ export function isPrivateAddress(ip) {
   if (net.isIPv4(ip)) {
     const [a, b] = ip.split('.').map(Number);
     return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 192 && b === 0) ||
+      (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 192 && b === 0 && (ip.split('.')[2] === '0' || ip.split('.')[2] === '2')) ||
+      (a === 198 && b === 51 && ip.split('.')[2] === '100') || (a === 203 && b === 0 && ip.split('.')[2] === '113') ||
       (a === 198 && (b === 18 || b === 19)) || a >= 224;
   }
   if (net.isIPv6(ip)) {
@@ -146,7 +147,7 @@ export async function safeFetch(rawUrl, { maxBytes = 2 * 1024 * 1024, timeoutMs 
       const mod = url.protocol === 'https:' ? https : http;
       const req = mod.request(url, {
         method: 'GET',
-        headers: { 'user-agent': 'Finite/1.0 (+feed reader)', accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, text/html;q=0.8, */*;q=0.5' },
+        headers: { 'user-agent': 'Finite/1.0 (+feed reader)', accept: binary ? 'image/avif,image/webp,image/jpeg,image/png,image/*;q=0.8' : 'application/rss+xml, application/atom+xml, application/xml, text/xml, text/html;q=0.8, */*;q=0.5' },
         lookup: (_h, opts, cb) => (opts && opts.all ? cb(null, [{ address, family }]) : cb(null, address, family)),
         timeout: timeoutMs,
       }, resolve);

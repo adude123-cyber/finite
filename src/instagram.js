@@ -62,6 +62,11 @@ export function parseEmbed(html) {
   try { return JSON.parse(JSON.parse(html.slice(i + key.length - 1, j + 1)))?.context ?? null; } catch { return null; }
 }
 
+// Image addresses carry ids as base64url: post ids from other platforms contain slashes, and some proxies
+// (GitHub's port forwarding among them) decode %2F, which broke those images.
+export const imgId = (id) => `~${Buffer.from(String(id)).toString('base64url')}`;
+export const fromImgId = (s) => (s.startsWith('~') ? Buffer.from(s.slice(1), 'base64url').toString() : decodeURIComponent(s));
+
 export function createInstagram({ db, config = {}, ms = Date.now, fetchImpl = fetch, fetcher = safeFetch }) {
   const graphOn = !!(config.token && config.userId);
   const embedOn = !graphOn && config.embed !== false;
@@ -152,7 +157,7 @@ export function createInstagram({ db, config = {}, ms = Date.now, fetchImpl = fe
     const a = q('SELECT * FROM ig_accounts WHERE username = ?').get(username);
     if (!a) return null;
     const platform = platformOf(a.username);
-    return { username: a.username, name: a.name || handleOf(a.username), bio: a.bio, picture: a.picture_url ? `/igimg/a/${encodeURIComponent(a.username)}` : null,
+    return { username: a.username, name: a.name || handleOf(a.username), bio: a.bio, picture: a.picture_url ? `/igimg/a/${imgId(a.username)}` : null,
       platform, platformName: platform === 'ig' ? 'Instagram' : PLATFORM_NAMES[platform], handle: handleOf(a.username) };
   }
 
@@ -171,7 +176,7 @@ export function createInstagram({ db, config = {}, ms = Date.now, fetchImpl = fe
     const photos = JSON.parse(m.photos);
     const platform = platformOf(m.username);
     return { id: m.id, username: m.username, platform, platformName: platform === 'ig' ? 'Instagram' : PLATFORM_NAMES[platform], handle: handleOf(m.username), caption: m.caption, permalink: m.permalink, date: m.posted_at,
-      photos: photos.map((_, i) => ({ url: `/igimg/m/${encodeURIComponent(m.id)}/${i}`, alt: '' })) };
+      photos: photos.map((_, i) => ({ url: `/igimg/m/${imgId(m.id)}/${i}`, alt: '' })) };
   }
 
   /** Keep every followed account fresh. Runs every 30 minutes from server.js. */

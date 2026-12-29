@@ -8,7 +8,7 @@ import * as F from './feeds.js';
 import * as I from './ideas.js';
 import * as T from './today.js';
 import * as Apps from './apps.js';
-import { createInstagram, normalizeKey, normalizeUsername, IgError } from './instagram.js';
+import { createInstagram, normalizeKey, normalizeUsername, IgError, fromImgId } from './instagram.js';
 import { parseHandle, PLATFORM_NAMES } from './platforms.js';
 
 const DAY = 86400_000;
@@ -1827,11 +1827,12 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
   /** Instagram pictures, fetched by the server so your browser never talks to Meta. Cached on disk for a week. */
   async function serveIgImage(req, res, kind, a, b) {
     const u = sessionUser(req);
-    const src = u ? ig.imageSource(kind, decodeURIComponent(a), b) : null;
+    let id; try { id = fromImgId(a); } catch { id = ''; }
+    const src = u && id ? ig.imageSource(kind, id, b) : null;
     if (!src) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
     fs.mkdirSync(igCache, { recursive: true });
     const file = path.join(igCache, crypto.createHash('sha256').update(src.split('?')[0]).digest('hex').slice(0, 32));
-    const send = (buf) => { res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400' }); res.end(buf); };
+    const send = (buf) => { res.writeHead(200, { 'Content-Type': buf.subarray(8, 12).toString() === 'WEBP' ? 'image/webp' : buf[0] === 0x89 ? 'image/png' : buf.subarray(0, 3).toString() === 'GIF' ? 'image/gif' : 'image/jpeg', 'Cache-Control': 'private, max-age=86400' }); res.end(buf); };
     if (fs.existsSync(file)) return send(fs.readFileSync(file));
     try {
       // SSRF-safe: other platforms' images can live on any server.

@@ -38,9 +38,9 @@ test('toText truncates on a word boundary', () => {
 });
 
 test('private address detection', () => {
-  for (const ip of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.169.254', '0.0.0.0', '::1', 'fd00::1', 'fe80::1', '::ffff:127.0.0.1', '100.64.0.1'])
+  for (const ip of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.169.254', '0.0.0.0', '::1', 'fd00::1', 'fe80::1', '::ffff:127.0.0.1', '100.64.0.1', '192.0.0.8', '192.0.2.1', '198.51.100.7', '203.0.113.9'])
     assert.equal(isPrivateAddress(ip), true, ip);
-  for (const ip of ['93.184.216.34', '1.1.1.1', '2606:4700::1111'])
+  for (const ip of ['93.184.216.34', '1.1.1.1', '2606:4700::1111', '192.0.77.3' /* Tumblr's images */])
     assert.equal(isPrivateAddress(ip), false, ip);
 });
 
