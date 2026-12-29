@@ -126,17 +126,33 @@ function tabbar() {
     tab('/', 'Home', 'home'), tab('/post', 'Post', 'post', 'post-btn'), tab('/you', 'You', 'you'), tab('/settings', 'Settings', 'settings')));
 }
 
+// Look: 'classic' (default) or 'apple'. Kept on this device.
+const THEMES = ['classic', 'apple'];
+function applyTheme(t = localStorage.getItem('finite-theme') || 'classic') {
+  if (t === 'apple') document.documentElement.dataset.theme = 'apple'; else delete document.documentElement.dataset.theme;
+}
+applyTheme();
+// The Apple look collapses large titles into the bar once you scroll.
+addEventListener('scroll', () => document.documentElement.classList.toggle('scrolled', scrollY > 36), { passive: true });
+
 function topbar(title, { back, right } = {}) {
-  return h('div', { class: 'topbar' },
-    back ? h('a', { href: '#' + back, class: 'btn ghost', 'aria-label': 'Back', style: { padding: '6px' } }, icon('back')) : h('div', { class: 'brand' }, 'Finite'),
-    title ? h('div', { class: 'serif', style: { fontSize: '1.1rem', flex: 1, textAlign: back ? 'left' : 'center' } }, title) : null,
+  // Tab roots (no back button) get a large title in the Apple look; Classic hides it.
+  const large = !back && title;
+  const bar = h('div', { class: `topbar${large ? ' has-large' : ''}` },
+    back ? h('a', { href: '#' + back, class: 'btn ghost back', 'aria-label': 'Back', style: { padding: '6px' } }, icon('back')) : h('div', { class: 'brand' }, 'Finite'),
+    title ? h('div', { class: 'serif bar-title', style: { fontSize: '1.1rem', flex: 1, textAlign: back ? 'left' : 'center' } }, title) : null,
     right || h('span'));
+  if (!large) return bar;
+  const f = document.createDocumentFragment();
+  f.append(bar, h('h1', { class: 'large-title', 'aria-hidden': 'true' }, title));
+  return f;
 }
 
 async function render() {
   cleanup.forEach((fn) => { try { fn(); } catch {} });
   cleanup = [];
   window.scrollTo(0, 0);
+  document.documentElement.classList.remove('scrolled');
 
   // Invite links and the Android share target arrive as real paths.
   if (location.pathname.startsWith('/i/')) { history.replaceState(null, '', '/#/join/' + location.pathname.split('/')[2]); }
@@ -1269,6 +1285,14 @@ async function SettingsPage() {
       srow('#/blocking', 'Block Instagram'),
       srow('#/instead', 'Instead', 'Ideas & plans'),
       srow('#/setup/1', 'Run setup again'),
+    ]),
+
+    group('Look', [
+      h('div', { class: 'srow static' }, h('span', { class: 'slabel' }, 'App design', h('span', { class: 'shint' }, 'On this device only')),
+        h('div', { class: 'seg', role: 'group', 'aria-label': 'App design' }, THEMES.map((t) => h('button', {
+          'aria-pressed': String((localStorage.getItem('finite-theme') || 'classic') === t),
+          onclick: () => { localStorage.setItem('finite-theme', t); applyTheme(t); render(); },
+        }, t === 'apple' ? 'Apple' : 'Classic')))),
     ]),
 
     group('About', [

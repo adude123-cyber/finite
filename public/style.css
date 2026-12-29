@@ -596,3 +596,4 @@ input.psearch:focus { border-color: var(--line); }
 /* Letter avatars (no photo yet): keep the initial centred wherever avatars are forced to block */
 span.avatar, .friend .ring > span.avatar, .you-av > span.avatar { display: grid !important; place-items: center; line-height: 1; text-align: center; }
 .latest-sec { margin-top: 8px; }
+.large-title { display: none; }

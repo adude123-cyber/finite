@@ -1,0 +1,136 @@
+/* Finite · Apple look (an optional theme, based on claude-apple-design-system).
+   Only active when <html data-theme="apple">. Classic stays in style.css untouched.
+   Rules: one accent (Action Blue), pill CTAs, no UI shadows, 1px hairlines, weights 400/600/700,
+   system type, radius scale 6/10/14/20/pill, large titles. */
+
+html[data-theme=apple] {
+  --canvas: #ffffff; --parch: #f5f5f7; --pearl: #fafafc;
+  --paper: var(--canvas); --card: var(--canvas); --bg: var(--canvas);
+  --ink: #1d1d1f; --ink80: #333333; --muted: #7a7a7a;
+  --line: #e0e0e0; --soft: #f0f0f0;
+  --accent: #0066cc; --focus: #0071e3; --calm: var(--accent);
+  --heart: #ff3b30; --danger: #ff3b30; --warning: #ff9500; --tile: #272729;
+  --serif: -apple-system, BlinkMacSystemFont, "SF Pro Display", Inter, system-ui, sans-serif;
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif;
+  --r-sm: 6px; --r-md: 10px; --r-lg: 14px; --r-xl: 20px; --radius: 14px; --tabbar: 56px;
+}
+@media (prefers-color-scheme: dark) {
+  html[data-theme=apple] { --canvas: #000000; --parch: #1c1c1e; --pearl: #1c1c1e; --card: #1c1c1e; --paper: #000000; --bg: #000000;
+    --ink: #ffffff; --ink80: #cccccc; --muted: #8e8e93; --line: #38383a; --soft: #2c2c2e; --accent: #2997ff; --focus: #2997ff; }
+}
+
+/* ---------- Type: system face, 17px body, 400/600/700 only ---------- */
+html[data-theme=apple], html[data-theme=apple] body { font: 17px/1.47 var(--sans); letter-spacing: -0.022em; background: var(--paper); }
+html[data-theme=apple] h1, html[data-theme=apple] h2, html[data-theme=apple] h3, html[data-theme=apple] .serif { font-family: var(--serif); font-weight: 700; letter-spacing: -0.025em; }
+html[data-theme=apple] h1 { font-size: 2.1rem; line-height: 1.12; }
+html[data-theme=apple] h2 { font-size: 1.3rem; }
+html[data-theme=apple] .hint, html[data-theme=apple] .small { letter-spacing: -0.01em; }
+html[data-theme=apple] .tiny { letter-spacing: 0; font-size: .72rem; }
+html[data-theme=apple] * { font-weight: inherit; }
+html[data-theme=apple] b, html[data-theme=apple] strong, html[data-theme=apple] label, html[data-theme=apple] .pname,
+html[data-theme=apple] .post header .name, html[data-theme=apple] .name-line b { font-weight: 600; }
+html[data-theme=apple] a { color: inherit; }
+html[data-theme=apple] .page a:not(.btn):not(.srow):not(.prow):not(.item):not(.me-link):not(.you-empty):not([class*=grid]) { color: var(--accent); }
+
+/* ---------- Header: compact bar + large title that collapses on scroll ---------- */
+html[data-theme=apple] .topbar { min-height: 44px; padding: calc(6px + env(safe-area-inset-top)) 12px 6px; background: color-mix(in srgb, var(--paper) 82%, transparent);
+  border-bottom: 1px solid transparent; transition: border-color .2s ease; }
+html[data-theme=apple].scrolled .topbar { border-bottom-color: var(--line); }
+html[data-theme=apple] .topbar .bar-title { font-family: var(--sans); font-weight: 600; font-size: 17px; letter-spacing: -0.022em; text-align: center !important; }
+html[data-theme=apple] .topbar.has-large .bar-title { opacity: 0; transition: opacity .18s ease; }
+html[data-theme=apple].scrolled .topbar.has-large .bar-title { opacity: 1; }
+html[data-theme=apple] .topbar .back { color: var(--accent); }
+html[data-theme=apple] .topbar .back svg { stroke: var(--accent); }
+html[data-theme=apple] .topbar .icon-btn { color: var(--accent); }
+html[data-theme=apple] .large-title { display: block; margin: 2px 0 0; padding: 0 20px 6px; font-size: 2.1rem; line-height: 1.15; }
+html[data-theme=apple] .brand { font-family: var(--serif); font-weight: 700; letter-spacing: -0.03em; font-size: 1.45rem; }
+html[data-theme=apple] .brand::before { border-color: var(--accent); border-top-color: transparent; }
+
+/* ---------- Tab bar: accent for the active tab ---------- */
+html[data-theme=apple] .tabbar { background: color-mix(in srgb, var(--paper) 86%, transparent); border-top: 1px solid var(--line); }
+html[data-theme=apple] .tabbar a { font-size: 10px; font-weight: 600; letter-spacing: 0; color: var(--muted); }
+html[data-theme=apple] .tabbar a[aria-current="page"] { color: var(--accent); }
+
+/* ---------- Buttons: pills; blue fill for primary, tinted pill for secondary ---------- */
+html[data-theme=apple] .btn { border-radius: 999px; border: 1px solid transparent; background: var(--parch); color: var(--accent); font-weight: 400; padding: 12px 24px;
+  box-shadow: none; transition: transform .18s cubic-bezier(.2,.8,.2,1), opacity .18s; }
+html[data-theme=apple] .btn:active { transform: scale(.95); }
+html[data-theme=apple] .btn.primary, html[data-theme=apple] .btn.accent { background: var(--accent); border-color: var(--accent); color: #fff; }
+html[data-theme=apple] .btn.ghost { background: transparent; border-color: transparent; color: var(--accent); }
+html[data-theme=apple] .page > .btn.ghost, html[data-theme=apple] .row > .btn.ghost:first-child { border-color: var(--accent); }
+html[data-theme=apple] .btn.danger { color: var(--danger); }
+html[data-theme=apple] .btn.small, html[data-theme=apple] .row.tight .btn { padding: 7px 16px; font-size: 15px; border-radius: 999px; }
+html[data-theme=apple] .btn[disabled] { opacity: .5; }
+html[data-theme=apple] .linkish, html[data-theme=apple] .idea-go a { color: var(--accent); font-weight: 400; }
+
+/* ---------- Inputs: 10px radius, hairline, blue when focused; search is a pill ---------- */
+html[data-theme=apple] input[type=text], html[data-theme=apple] input[type=password], html[data-theme=apple] input[type=url], html[data-theme=apple] input[type=number],
+html[data-theme=apple] input[type=time], html[data-theme=apple] input[type=datetime-local], html[data-theme=apple] select, html[data-theme=apple] textarea {
+  border-radius: 10px; border: 1px solid var(--line); background: var(--canvas); padding: 12px 16px; }
+html[data-theme=apple] input:focus, html[data-theme=apple] select:focus, html[data-theme=apple] textarea:focus { border-color: var(--accent); }
+html[data-theme=apple] input[type=search], html[data-theme=apple] .psearch { border-radius: 999px; background: var(--parch); border: 1px solid transparent; padding: 10px 16px; width: 100%; }
+html[data-theme=apple] label { font-size: 15px; }
+html[data-theme=apple] ::placeholder { color: var(--muted); }
+
+/* ---------- Surfaces: hairlines, no shadows ---------- */
+html[data-theme=apple] .card, html[data-theme=apple] .list, html[data-theme=apple] details.how, html[data-theme=apple] .today-slot .today,
+html[data-theme=apple] .home-card, html[data-theme=apple] .week-card, html[data-theme=apple] .me-row, html[data-theme=apple] .you-empty, html[data-theme=apple] pre.code {
+  border-radius: 14px; border: 1px solid var(--line); background: var(--card); box-shadow: none; }
+html[data-theme=apple] .specialcard, html[data-theme=apple] .nudge { background: var(--parch); border: 0; border-radius: 14px; }
+html[data-theme=apple] .list > li { border-bottom-color: var(--soft); }
+html[data-theme=apple] .sheet { border-radius: 14px 14px 0 0; background: var(--canvas); }
+html[data-theme=apple] .sheet-bg { background: rgb(0 0 0 / .45); }
+html[data-theme=apple] .toast { top: calc(10px + env(safe-area-inset-top)); bottom: auto; background: var(--tile); color: #fff; border-radius: 14px; padding: 12px 20px; font-size: 15px; box-shadow: none;
+  animation: appleToast 3.5s ease forwards; }
+@keyframes appleToast { 0% { opacity: 0; transform: translate(-50%, -12px) } 6%, 90% { opacity: 1; transform: translate(-50%, 0) } 100% { opacity: 0 } }
+
+/* Chips & pills */
+html[data-theme=apple] .chip { border: 0; background: var(--parch); color: var(--ink); border-radius: 999px; padding: 6px 14px; font-size: 15px; }
+html[data-theme=apple] .chip[aria-pressed="true"] { background: var(--accent); color: #fff; }
+html[data-theme=apple] .pill { background: var(--parch); color: var(--accent); font-weight: 600; }
+html[data-theme=apple] .pill.warn { background: var(--parch); color: var(--warning); }
+html[data-theme=apple] .seg { border: 0; background: var(--parch); }
+html[data-theme=apple] .seg button[aria-pressed="true"] { background: var(--canvas); color: var(--ink); }
+html[data-theme=apple] .seg-badge, html[data-theme=apple] .sbadge { background: var(--accent); }
+html[data-theme=apple] .steps i.on { background: var(--accent); }
+
+/* People tabs */
+html[data-theme=apple] .ptabs a { font-weight: 600; }
+html[data-theme=apple] .ptabs a.on { color: var(--accent); border-bottom-color: var(--accent); }
+
+/* ---------- Grouped screens on parchment (Settings) ---------- */
+html[data-theme=apple] .settings-page, html[data-theme=apple] .settings-page .topbar { background: var(--parch); }
+html[data-theme=apple] .settings-page .large-title { background: var(--parch); }
+html[data-theme=apple] .srows { border: 0; border-radius: 14px; background: var(--card); }
+html[data-theme=apple] .srow + .srow::before { border-top-color: var(--soft); }
+html[data-theme=apple] .me-row { border: 0; }
+html[data-theme=apple] .sgroup h3 { font-weight: 400; letter-spacing: 0; font-size: 13px; }
+html[data-theme=apple] .srow.action { color: var(--accent); font-weight: 400; }
+html[data-theme=apple] .srow.action.danger { color: var(--danger); }
+html[data-theme=apple] .switch::after { box-shadow: 0 0 0 .5px rgb(0 0 0 / .08); }
+html[data-theme=apple] .srow.toggle input:checked + .switch { background: var(--accent); }
+
+/* ---------- Feed ---------- */
+html[data-theme=apple] .post { background: var(--canvas); border-bottom: 1px solid var(--soft); }
+html[data-theme=apple] .heart svg { stroke: var(--ink); }
+html[data-theme=apple] .heart[aria-pressed="true"] svg { fill: var(--heart); stroke: var(--heart); }
+html[data-theme=apple] .friend.fresh .ring { background: var(--accent) !important; }
+html[data-theme=apple] .friend .plus { background: var(--accent); }
+html[data-theme=apple] .end-quote blockquote { font-family: var(--serif); font-weight: 600; letter-spacing: -0.02em; }
+html[data-theme=apple] .week-bars i.posted { background: var(--accent); }
+html[data-theme=apple] .you-av .plus { background: var(--accent); }
+html[data-theme=apple] .you-actions .btn.small { background: var(--parch); color: var(--accent); }
+html[data-theme=apple] .comment-bar { background: var(--canvas); border-top: 1px solid var(--line); }
+html[data-theme=apple] .gate blockquote h1 { font-weight: 600; }
+html[data-theme=apple] .promises li::before { border-color: var(--accent); border-top-color: transparent; }
+html[data-theme=apple] .burst svg { filter: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-theme=apple] .btn, html[data-theme=apple] .toast { transition: none; animation: none; }
+}
+html[data-theme=apple] .topbar.has-large .brand { visibility: hidden; width: 32px; overflow: hidden; }
+html[data-theme=apple] { --grouped: var(--parch); }
+@media (prefers-color-scheme: dark) { html[data-theme=apple] { --grouped: #000000; } }
+html[data-theme=apple] .settings-page, html[data-theme=apple] .settings-page .topbar, html[data-theme=apple] .settings-page .large-title { background: var(--grouped); }
+html[data-theme=apple] .today-links a { background: var(--parch); border: 0; color: var(--accent); border-radius: 999px; font-weight: 400; }
+html[data-theme=apple] .shint, html[data-theme=apple] label .hint { font-weight: 400; } html[data-theme=apple] .srow.toggle { font-weight: 400; }
