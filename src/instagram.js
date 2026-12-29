@@ -8,7 +8,7 @@
 //   professional account owned by whoever runs this Finite (public Creator and Business accounts only).
 // Both: exact username only, photos only (videos and Reels are skipped).
 
-import { fetchAccount, platformOf, handleOf, PLATFORM_NAMES, PlatformError, guessKeys, searchBluesky } from './platforms.js';
+import { fetchAccount, platformOf, platformName, handleOf, PLATFORM_NAMES, PlatformError, guessKeys, searchBluesky } from './platforms.js';
 import { safeFetch } from './feeds.js';
 
 const USERNAME = /^[a-z0-9._]{1,30}$/;
@@ -24,7 +24,7 @@ export function normalizeUsername(raw) {
 /** An Instagram username, or a key for another platform ("bsky:…", "fedi:user@server", "rss:https://…"). */
 export function normalizeKey(raw) {
   const s = String(raw ?? '').trim();
-  const m = s.match(/^(bsky|fedi|tumblr|flickr|reddit|rss):(.+)$/);
+  const m = s.match(/^(bsky|fedi|tumblr|flickr|reddit|rss|yt|pin|vimeo|letterboxd|glass|mb|nostr):(.+)$/);
   if (!m) return normalizeUsername(s);
   const [, p, id] = m;
   const ok = {
@@ -34,9 +34,16 @@ export function normalizeKey(raw) {
     tumblr: () => /^[a-z0-9-]{1,32}$/i.test(id),
     flickr: () => /^\d+@N\d\d$/i.test(id),
     reddit: () => /^[a-z0-9_-]{3,20}$/i.test(id),
+    yt: () => /^(@[a-z0-9_.-]{3,30}|UC[\w-]{22})$/i.test(id),
+    pin: () => /^[a-z0-9_]{3,30}(\/[a-z0-9_-]{1,80})?$/i.test(id),
+    vimeo: () => /^[a-z0-9_]{2,40}$/i.test(id),
+    letterboxd: () => /^[a-z0-9_]{2,15}$/i.test(id),
+    glass: () => /^[a-z0-9_-]{1,30}$/i.test(id),
+    mb: () => /^[a-z0-9_]{1,30}$/i.test(id),
+    nostr: () => /^npub1[02-9ac-hj-np-z]{58}$/i.test(id),
   }[p]();
   if (!ok) return null;
-  return `${p}:${p === 'rss' || p === 'flickr' ? id : id.toLowerCase()}`;
+  return `${p}:${p === 'rss' || p === 'flickr' || (p === 'yt' && !id.startsWith('@')) ? id : id.toLowerCase()}`;
 }
 
 export class IgError extends Error {
@@ -136,7 +143,7 @@ export function createInstagram({ db, config = {}, ms = Date.now, fetchImpl = fe
     if (!other && !enabled) throw new IgError(503, 'Instagram search isn’t set up on this Finite yet.');
     let a;
     if (other) {
-      try { a = await fetchAccount(username, { fetcher, bskyBase: config.bskyBase }); }
+      try { a = await fetchAccount(username, { fetcher, bskyBase: config.bskyBase, nostrOpts: config.nostr }); }
       catch (e) { if (e instanceof PlatformError) throw new IgError(e.status, e.message); throw new IgError(502, 'Couldn’t reach that site. Try again in a bit.'); }
     } else a = graphOn ? await fromGraph(username) : await fromEmbed(username);
     const t = ms();
@@ -158,7 +165,7 @@ export function createInstagram({ db, config = {}, ms = Date.now, fetchImpl = fe
     if (!a) return null;
     const platform = platformOf(a.username);
     return { username: a.username, name: a.name || handleOf(a.username), bio: a.bio, picture: a.picture_url ? `/igimg/a/${imgId(a.username)}` : null,
-      platform, platformName: platform === 'ig' ? 'Instagram' : PLATFORM_NAMES[platform], handle: handleOf(a.username) };
+      platform, platformName: platformName(a.username), handle: handleOf(a.username) };
   }
 
   /** Look someone up: cached for 30 minutes so a search doesn't hammer Instagram. */
@@ -175,7 +182,7 @@ export function createInstagram({ db, config = {}, ms = Date.now, fetchImpl = fe
   function mediaDTO(m) {
     const photos = JSON.parse(m.photos);
     const platform = platformOf(m.username);
-    return { id: m.id, username: m.username, platform, platformName: platform === 'ig' ? 'Instagram' : PLATFORM_NAMES[platform], handle: handleOf(m.username), caption: m.caption, permalink: m.permalink, date: m.posted_at,
+    return { id: m.id, username: m.username, platform, platformName: platformName(m.username), handle: handleOf(m.username), video: ['yt', 'vimeo'].includes(platform), caption: m.caption, permalink: m.permalink, date: m.posted_at,
       photos: photos.map((_, i) => ({ url: `/igimg/m/${imgId(m.id)}/${i}`, alt: '' })) };
   }
 

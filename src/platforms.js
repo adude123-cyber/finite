@@ -4,16 +4,25 @@
 //   Mastodon  and other fediverse servers: the public v1 API, falling back to the profile RSS feed
 //   Tumblr    the blog's RSS feed
 //   Flickr    the public photos feed (needs the account's numeric id, e.g. 12345678@N00)
-//   Reddit    a user's submissions RSS feed (Reddit may refuse servers; then it says so)
+//   Threads   accounts that share to the fediverse, read through mastodon.social's public copy
+//   Lemmy     a user's public feed (tried after the Mastodon API for user@server)
+//   YouTube   a channel's public video feed (thumbnails and titles; Finite doesn't play video)
+//   Pinterest a user's or board's public RSS feed
+//   Vimeo, Letterboxd, Glass, Micro.blog: each user's public RSS feed
+//   Nostr     an npub's profile and notes from public relays
 //   RSS/Atom  any blog or website with a feed
-// Not possible without an API account or login: X/Twitter, TikTok, Threads, Facebook, Snapchat.
+// Not possible without an API account or login: X/Twitter, TikTok, Facebook, Snapchat, Reddit.
 //
 // Accounts are stored under a key "<platform>:<id>" next to Instagram usernames (which have no colon).
 
 import { safeFetch, decodeEntities, toText, discover, looksLikeFeed, FetchError } from './feeds.js';
 
-export const PLATFORM_NAMES = { bsky: 'Bluesky', fedi: 'Mastodon', tumblr: 'Tumblr', flickr: 'Flickr', reddit: 'Reddit', rss: 'Website' };
-export const UNSUPPORTED = /(^|\.)(x\.com|twitter\.com|tiktok\.com|threads\.net|threads\.com|facebook\.com|fb\.com|snapchat\.com)$/i;
+export const PLATFORM_NAMES = { bsky: 'Bluesky', fedi: 'Mastodon', tumblr: 'Tumblr', flickr: 'Flickr', reddit: 'Reddit', rss: 'Website',
+  yt: 'YouTube', pin: 'Pinterest', vimeo: 'Vimeo', letterboxd: 'Letterboxd', glass: 'Glass', mb: 'Micro.blog', nostr: 'Nostr' };
+/** The fediverse covers several apps; name the one people know. */
+export const fediName = (acct) => (/@threads\.(net|com)$/i.test(acct) ? 'Threads' : /@pixelfed\./i.test(acct) ? 'Pixelfed' : /@lemmy\./i.test(acct) ? 'Lemmy' : 'Mastodon');
+export const platformName = (k) => { const p = platformOf(k); return p === 'ig' ? 'Instagram' : p === 'fedi' ? fediName(idOf(k)) : PLATFORM_NAMES[p] || 'Website'; };
+export const UNSUPPORTED = /(^|\.)(x\.com|twitter\.com|tiktok\.com|facebook\.com|fb\.com|snapchat\.com)$/i;
 
 export class PlatformError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -31,6 +40,17 @@ export function parseHandle(raw) {
     const parts = url.pathname.split('/').filter(Boolean);
     if (UNSUPPORTED.test(host)) return { unsupported: host };
     if (host === 'bsky.app' && parts[0] === 'profile' && parts[1]) return key('bsky', parts[1].toLowerCase());
+    if ((host === 'threads.net' || host === 'threads.com') && parts[0]?.startsWith('@')) return key('fedi', `${parts[0].slice(1).toLowerCase()}@threads.net`);
+    if ((host === 'youtube.com' || host === 'm.youtube.com') && parts[0]?.startsWith('@')) return key('yt', parts[0].toLowerCase());
+    if ((host === 'youtube.com' || host === 'm.youtube.com') && parts[0] === 'channel' && /^UC[\w-]{22}$/.test(parts[1] || '')) return key('yt', parts[1]);
+    if (/(^|\.)pinterest\.[a-z.]+$/.test(host) && parts[0] && !['pin', 'search', 'ideas'].includes(parts[0])) return key('pin', parts.slice(0, 2).join('/').toLowerCase());
+    if (host === 'vimeo.com' && /^[a-z0-9_]{2,40}$/i.test(parts[0] || '') && !/^\d+$/.test(parts[0])) return key('vimeo', parts[0].toLowerCase());
+    if (host === 'letterboxd.com' && /^[a-z0-9_]{2,15}$/i.test(parts[0] || '')) return key('letterboxd', parts[0].toLowerCase());
+    if (host === 'glass.photo' && /^[a-z0-9_-]{1,30}$/i.test(parts[0] || '')) return key('glass', parts[0].toLowerCase());
+    if (host.endsWith('.micro.blog')) return key('mb', host.split('.')[0]);
+    if (host === 'micro.blog' && /^[a-z0-9_]{1,30}$/i.test(parts[0] || '')) return key('mb', parts[0].toLowerCase());
+    const np = parts.find((x) => /^(nostr:)?npub1[02-9ac-hj-np-z]{58}$/i.test(x));
+    if (np && /(^|\.)(primal\.net|njump\.me|snort\.social|iris\.to|coracle\.social|nostr\.band)$/.test(host)) return key('nostr', np.replace(/^nostr:/i, '').toLowerCase());
     if (host.endsWith('.tumblr.com')) return key('tumblr', host.split('.')[0]);
     if (host === 'tumblr.com' && parts[0]) return key('tumblr', parts[0].toLowerCase());
     if (host === 'flickr.com' && parts[0] === 'photos' && /^\d+@N\d\d$/i.test(parts[1] || '')) return key('flickr', parts[1].toUpperCase());
@@ -40,6 +60,8 @@ export function parseHandle(raw) {
     return key('rss', url.href.replace(/#.*$/, ''));
   }
   s = s.replace(/^@/, '');
+  // npub1… (Nostr)
+  if (/^(nostr:)?npub1[02-9ac-hj-np-z]{58}$/i.test(s)) return key('nostr', s.replace(/^nostr:/i, '').toLowerCase());
   // @user@server.tld (fediverse)
   if (/^[a-z0-9_.-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(s)) return key('fedi', s.toLowerCase());
   // u/name (Reddit)
@@ -65,6 +87,12 @@ export function guessKeys(raw) {
   if (/^[a-z0-9-]+$/.test(n)) out.push(`bsky:${n}.bsky.social`);
   if (/^[a-z0-9_]{1,30}$/.test(n)) out.push(`fedi:${n}@mastodon.social`);
   if (/^[a-z0-9-]{1,32}$/.test(n)) out.push(`tumblr:${n}`);
+  if (/^[a-z0-9_.-]{3,30}$/.test(n)) out.push(`yt:@${n}`);
+  if (/^[a-z0-9_]{3,30}$/.test(n)) out.push(`pin:${n}`);
+  if (/^[a-z0-9_]{2,15}$/.test(n)) out.push(`letterboxd:${n}`);
+  if (/^[a-z0-9_-]{2,30}$/.test(n)) out.push(`glass:${n}`);
+  if (/^[a-z0-9_]{2,30}$/.test(n)) out.push(`mb:${n}`);
+  if (/^[a-z0-9_]{3,30}$/.test(n)) out.push(`vimeo:${n}`);
   return out;
 }
 
@@ -88,6 +116,10 @@ export function handleOf(k) {
   if (p === 'reddit') return `u/${id}`;
   if (p === 'tumblr') return `${id}.tumblr.com`;
   if (p === 'fedi') return `@${id}`;
+  if (p === 'yt') return id.startsWith('@') ? id : 'YouTube channel';
+  if (p === 'pin') return `pinterest.com/${id}`;
+  if (p === 'mb') return `@${id}@micro.blog`;
+  if (p === 'nostr') return `${id.slice(0, 10)}…${id.slice(-4)}`;
   return `@${id}`;
 }
 
@@ -111,11 +143,12 @@ export function parseFeedMedia(xml, baseUrl) {
   const chunks = xml.match(isAtom ? /<entry[\s>][\s\S]*?<\/entry>/gi : /<item[\s>][\s\S]*?<\/item>/gi) || [];
   const media = [];
   for (const c of chunks.slice(0, 20)) {
-    const photos = [];
+    const photos = [], thumbs = [];
     for (const m of c.matchAll(/<(media:content|media:thumbnail|enclosure)\b[^>]*>/gi)) {
       const type = attrOf(m[0], 'type') || attrOf(m[0], 'medium') || '';
       const u = attrOf(m[0], 'url');
-      if (u && (/image/i.test(type) || (!type && /\.(jpe?g|png|webp|gif)(\?|$)/i.test(u)))) photos.push(httpsOnly(u, baseUrl));
+      if (u && /^<media:thumbnail/i.test(m[0])) thumbs.push(httpsOnly(u, baseUrl)); // a video's still, or a smaller copy
+      else if (u && (/image/i.test(type) || (!type && /\.(jpe?g|png|webp|gif)(\?|$)/i.test(u)))) photos.push(httpsOnly(u, baseUrl));
     }
     const body = decodeEntities(tag(c, ['content:encoded', 'description', 'content', 'summary']));
     for (const m of body.matchAll(/<img\b[^>]*>/gi)) { const u = attrOf(m[0], 'src'); if (u) photos.push(httpsOnly(u, baseUrl)); }
@@ -125,6 +158,7 @@ export function parseFeedMedia(xml, baseUrl) {
     const title = strip(tag(c, ['title']), 300);
     const text = strip(body, 2200);
     if (!id) continue;
+    if (!photos.filter(Boolean).length && !/<img\b/i.test(body)) photos.push(...thumbs.slice(0, 1));
     media.push({ id: String(id).slice(0, 300), caption: text || title, permalink: httpsOnly(link || '', baseUrl), posted, photos: [...new Set(photos.filter(Boolean))].slice(0, 10) });
   }
   const pic = attrOf(head.match(/<(itunes:image|media:thumbnail)\b[^>]*>/i)?.[0] || '', 'href') || attrOf(head.match(/<media:thumbnail\b[^>]*>/i)?.[0] || '', 'url') || tag(tag(head, ['image']), ['url']) || tag(head, ['icon', 'logo']);
@@ -179,12 +213,95 @@ async function fediverse(acct, fetcher) {
       })),
     };
   } catch {
-    // Some servers (and Pixelfed) don't open the API to everyone; their RSS feed usually works.
-    for (const u of [`${origin}/@${user}.rss`, `${origin}/users/${user}.atom`]) {
+    // Threads (and servers that close their API) can still be read through mastodon.social's public copy.
+    if (server !== 'mastodon.social') {
+      try {
+        const m = 'https://mastodon.social';
+        const a = await getJSON(`${m}/api/v1/accounts/lookup?acct=${encodeURIComponent(acct)}`, fetcher);
+        if (a?.id) {
+          const st = await getJSON(`${m}/api/v1/accounts/${encodeURIComponent(a.id)}/statuses?exclude_replies=true&exclude_reblogs=true&limit=30`, fetcher);
+          return {
+            id: a.id, name: a.display_name || a.username, bio: strip(a.note, 300), picture: a.avatar_static || a.avatar || null,
+            media: (Array.isArray(st) ? st : []).map((s) => ({
+              id: s.uri || s.url || s.id, caption: strip(s.content), posted: Date.parse(s.created_at), permalink: s.url || null,
+              photos: (s.media_attachments ?? []).filter((x) => x.type === 'image' && x.url).map((x) => x.url).slice(0, 10),
+            })),
+          };
+        }
+      } catch { /* next */ }
+    }
+    // Some servers (and Pixelfed) don't open the API to everyone; their RSS feed usually works. Lemmy has its own feed.
+    for (const u of [`${origin}/@${user}.rss`, `${origin}/users/${user}.atom`, `${origin}/feeds/u/${user}.xml`]) {
       try { return await getFeed(u, fetcher); } catch { /* next */ }
     }
+    if (/^threads\.(net|com)$/.test(server)) throw new PlatformError(404, `@${user} on Threads doesn’t share to the fediverse, so Finite can’t see their posts. They can turn it on in Threads → Settings → Account → Fediverse sharing.`);
     throw new PlatformError(404, `Couldn’t find a public account @${acct}.`);
   }
+}
+
+async function youtube(id, fetcher) {
+  let channel = id;
+  let picture = null;
+  if (id.startsWith('@')) {
+    let page;
+    try { page = await fetcher(`https://www.youtube.com/${encodeURIComponent(id)}`, { maxBytes: 4 * 1024 * 1024 }); }
+    catch (e) { throw new PlatformError(/4\d\d/.test(e.message) ? 404 : 502, `There’s no YouTube channel ${id}.`); }
+    channel = page.body.match(/feeds\/videos\.xml\?channel_id=(UC[\w-]{22})/)?.[1] || page.body.match(/"(?:externalId|channelId)":"(UC[\w-]{22})"/)?.[1];
+    if (!channel) throw new PlatformError(404, `There’s no YouTube channel ${id}.`);
+    picture = httpsOnly(decodeEntities(page.body.match(/<meta property="og:image" content="([^"]+)"/)?.[1] || ''));
+  }
+  const feedUrl = `https://www.youtube.com/feeds/videos.xml?channel_id=${channel}`;
+  let f;
+  try { f = await getFeed(feedUrl, fetcher); } catch { await new Promise((r) => setTimeout(r, 400)); f = await getFeed(feedUrl, fetcher); } // YouTube's feed sometimes fails once
+  return { ...f, id: channel, picture: picture || f.picture, media: f.media.map((m) => ({ ...m, photos: m.photos.slice(0, 1) })) };
+}
+
+// ---------- Nostr: public relays over WebSocket (fixed list, so nothing user-chosen is contacted) ----------
+const B32 = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+export function npubToHex(npub) {
+  const s = String(npub).toLowerCase();
+  if (!s.startsWith('npub1')) return null;
+  const data = [...s.slice(5)].map((c) => B32.indexOf(c));
+  if (data.some((v) => v < 0)) return null;
+  let acc = 0, bits = 0; const out = [];
+  for (const v of data.slice(0, -6)) { acc = (acc << 5) | v; bits += 5; while (bits >= 8) { bits -= 8; out.push((acc >> bits) & 255); } }
+  return out.length >= 32 ? Buffer.from(out.slice(0, 32)).toString('hex') : null;
+}
+export const NOSTR_RELAYS = ['wss://relay.primal.net', 'wss://relay.damus.io', 'wss://nos.lol'];
+
+function askRelay(url, filters, { WS = globalThis.WebSocket, timeoutMs = 6000 } = {}) {
+  return new Promise((resolve) => {
+    const events = []; let open = filters.length; let w;
+    const finish = () => { clearTimeout(t); try { w?.close(); } catch { /* closed */ } resolve(events); };
+    const t = setTimeout(finish, timeoutMs);
+    try { w = new WS(url); } catch { return finish(); }
+    w.onopen = () => filters.forEach((f, i) => w.send(JSON.stringify(['REQ', `f${i}`, f])));
+    w.onmessage = (m) => {
+      let msg; try { msg = JSON.parse(String(m.data)); } catch { return; }
+      if (msg[0] === 'EVENT' && msg[2]) events.push(msg[2]);
+      if (msg[0] === 'EOSE' && --open <= 0) finish();
+    };
+    w.onerror = finish;
+  });
+}
+
+async function nostr(npub, { relays = NOSTR_RELAYS, WS } = {}) {
+  const hex = npubToHex(npub);
+  if (!hex) throw new PlatformError(404, 'That isn’t a Nostr key.');
+  for (const r of relays) {
+    const ev = await askRelay(r, [{ kinds: [0], authors: [hex], limit: 1 }, { kinds: [1], authors: [hex], limit: 120 }], { WS });
+    const mine = ev.filter((e) => e.pubkey === hex);
+    if (!mine.length) continue;
+    const prof = mine.filter((e) => e.kind === 0).sort((a, b) => b.created_at - a.created_at)[0];
+    let p = {}; try { p = JSON.parse(prof?.content || '{}'); } catch { /* no profile */ }
+    const IMG = /https:\/\/\S+?\.(?:jpe?g|png|webp|gif)(?:\?\S*)?(?=\s|$)/gi;
+    const media = mine.filter((e) => e.kind === 1 && !(e.tags || []).some((t) => t[0] === 'e')) // their own notes, not replies
+      .sort((a, b) => b.created_at - a.created_at).slice(0, 30)
+      .map((e) => ({ id: `nostr:${e.id}`, caption: toText(String(e.content).replace(IMG, '').trim(), 2200), posted: e.created_at * 1000, permalink: null,
+        photos: [...new Set(String(e.content).match(IMG) || [])].map((u) => httpsOnly(u)).filter(Boolean).slice(0, 10) }));
+    return { id: hex, name: String(p.display_name || p.name || `${npub.slice(0, 12)}…`).slice(0, 100), bio: toText(String(p.about || ''), 300), picture: httpsOnly(String(p.picture || '')), media };
+  }
+  throw new PlatformError(404, 'Couldn’t find that Nostr account on the public relays.');
 }
 
 async function fetchRss(url, fetcher) {
@@ -198,7 +315,17 @@ async function fetchRss(url, fetcher) {
 }
 
 /** Fetch one account by key: { id, name, bio, picture, media: [{ id, caption, posted, permalink, photos[] }] }. */
-export async function fetchAccount(k, { fetcher = safeFetch, bskyBase } = {}) {
+/** Feed titles carry boilerplate ("Photo feed of …", "Letterboxd - …"); keep just the name. */
+const cleanName = (p, n) => String(n || '').replace(/^Letterboxd - /i, '').replace(/^Photo feed of /i, '').replace(/\s*\/\s*.*’s videos$/i, '').replace(/ on (Pinterest|Glass)$/i, '').trim();
+
+export async function fetchAccount(k, opts = {}) {
+  const a = await fetchAccountRaw(k, opts);
+  const p = platformOf(k);
+  if (p === 'letterboxd' && !a.media.length) throw new PlatformError(404, 'There’s no public account there.'); // Letterboxd answers even for names nobody has
+  return { ...a, name: cleanName(p, a.name) || a.name };
+}
+
+async function fetchAccountRaw(k, { fetcher = safeFetch, bskyBase, nostrOpts } = {}) {
   const p = platformOf(k), id = idOf(k);
   switch (p) {
     case 'bsky': return bluesky(id, fetcher, bskyBase);
@@ -210,6 +337,13 @@ export async function fetchAccount(k, { fetcher = safeFetch, bskyBase } = {}) {
       catch (e) { throw new PlatformError(e.status === 404 ? 404 : 502, 'Reddit didn’t answer this Finite. It often refuses servers; try again later.'); }
     }
     case 'rss': return fetchRss(id, fetcher);
+    case 'yt': return youtube(id, fetcher);
+    case 'pin': return getFeed(`https://www.pinterest.com/${id.includes('/') ? id : `${id}/feed`}.rss`, fetcher);
+    case 'vimeo': return getFeed(`https://vimeo.com/${encodeURIComponent(id)}/videos/rss`, fetcher);
+    case 'letterboxd': return getFeed(`https://letterboxd.com/${encodeURIComponent(id)}/rss/`, fetcher);
+    case 'glass': return getFeed(`https://glass.photo/${encodeURIComponent(id)}/rss`, fetcher);
+    case 'mb': return getFeed(`https://${id}.micro.blog/feed.xml`, fetcher);
+    case 'nostr': return nostr(id, nostrOpts);
     default: throw new PlatformError(400, 'That platform isn’t supported.');
   }
 }

@@ -133,11 +133,18 @@ Photos only (videos and Reels are skipped); private accounts can't be shown. Pic
 
 Search also accepts handles and links from other places. No developer account or login is needed for any of them; Finite reads only what each platform publishes for everyone:
 
-- **Bluesky**: `name.bsky.social` or a `bsky.app/profile/…` link (public AppView API)
-- **Mastodon** and other fediverse servers: `@name@server` or a profile link (public API, or the profile's RSS feed)
+- **Bluesky**: `name.bsky.social` or a `bsky.app/profile/…` link (public AppView API; name search too)
+- **Mastodon, Pixelfed, Lemmy** and other fediverse servers: `@name@server` or a profile link (public API, then RSS or Lemmy feeds)
+- **Threads**: `@name@threads.net` or a threads.net link, for accounts that turned on fediverse sharing (read through mastodon.social's public copy)
 - **Tumblr**: `name.tumblr.com` (RSS)
+- **YouTube**: a channel link or `@handle` (public video feed; Finite shows the still and title, never plays video)
+- **Pinterest**: a profile or board link (RSS)
+- **Vimeo, Letterboxd, Glass, Micro.blog**: a profile link (RSS)
 - **Flickr**: a `flickr.com/photos/<id>@N00` link (public photo feed)
+- **Nostr**: an `npub1…` key or a primal.net/njump.me profile link (public relays)
 - **Any blog or website** with an RSS or Atom feed: paste its link
+
+A plain name in search is tried on Instagram, Bluesky, Mastodon, Tumblr, YouTube, Pinterest, Letterboxd, Glass, Micro.blog and Vimeo at once.
 
 X/Twitter, TikTok, Threads, Facebook, Snapchat and Reddit need an account or API key to read, so Finite says so instead.
 

@@ -446,6 +446,7 @@ function igAvatar(a, size) {
 function igCard(m, { label } = {}) {
   const a = m.account || { username: m.username, name: m.username };
   const carousel = m.photos?.length ? photoCarousel(m.photos, (i) => `Photo ${i + 1} from ${a.name}`).carousel : null;
+  if (carousel && m.video) { carousel.classList.add('is-video'); carousel.append(h('span', { class: 'video-tag' }, 'Video · watch it on ' + (m.platformName || 'their site'))); }
   const cap = m.caption && m.caption.length > 600 ? m.caption.slice(0, 600).trimEnd() + '…' : m.caption;
   const where = `${m.handle || a.handle || `@${a.username}`} · ${m.platformName || a.platformName || 'Instagram'}`;
   return h('article', { class: 'post ig-post' },
@@ -1919,7 +1920,7 @@ async function SearchPage() {
   const q = h('input', { type: 'search', class: 'psearch', placeholder: 'Name, @handle or a link', autocapitalize: 'none', autocomplete: 'off', 'aria-label': 'Search people' });
   const results = h('ul', { class: 'plist' });
   const igBox = h('div', { class: 'ig-box' });
-  const hint = h('p', { class: 'hint' }, igOn || true ? 'Find people on Finite, or follow public accounts elsewhere: Instagram, Bluesky (name.bsky.social), Mastodon (@name@server), Tumblr, Flickr or any blog with a feed. Paste a link or a handle. No logins needed.' : 'Search for someone you know. Finite never suggests people or shows who’s popular.');
+  const hint = h('p', { class: 'hint' }, igOn || true ? 'Find people on Finite, or follow public accounts elsewhere: Instagram, Bluesky, Threads, Mastodon, Pixelfed, Tumblr, YouTube, Pinterest, Vimeo, Letterboxd, Glass, Micro.blog, Nostr, Flickr or any blog with a feed. Paste a link or a handle. No logins needed.' : 'Search for someone you know. Finite never suggests people or shows who’s popular.');
   let timer, last = '';
   const run = async () => {
     const term = q.value.trim();
@@ -1931,7 +1932,7 @@ async function SearchPage() {
     results.replaceChildren(...(r.results.length ? [h('li', { class: 'psection' }, 'On Finite'), ...r.results.map((x) => h('li', {},
       h('a', { class: 'prow', href: `#/u/${encodeURIComponent(x.username)}` }, avatar(x, 48), h('div', { class: 'pwho' }, h('div', { class: 'pname' }, x.username), h('div', { class: 'psub' }, x.displayName))), relButton(x)))]
       : [h('li', { class: 'pempty' }, r.error || 'No one on Finite by that name.')]));
-    igBox.replaceChildren(h('div', { class: 'psection' }, 'Other platforms'), h('p', { class: 'hint other-wait' }, h('span', { class: 'boot-ring small', 'aria-hidden': 'true' }), 'Looking on Instagram, Bluesky, Mastodon and Tumblr…'));
+    igBox.replaceChildren(h('div', { class: 'psection' }, 'Other platforms'), h('p', { class: 'hint other-wait' }, h('span', { class: 'boot-ring small', 'aria-hidden': 'true' }), 'Looking on Instagram, Bluesky, Mastodon, Tumblr, YouTube, Pinterest and more…'));
     const rv = await api('GET', `/api/ig/search?q=${encodeURIComponent(term)}`).catch((e) => ({ results: [], error: e.message }));
     if (term !== last) return;
     const rows = rv.results.map((l) => {

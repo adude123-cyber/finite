@@ -923,3 +923,5 @@ html:not(.scrolled) .home-page .topbar { background: color-mix(in srgb, var(--ac
 @media (min-width: 1200px) { .toast { left: calc(50% + 116px); } }
 @media (prefers-reduced-motion: reduce) { .toast { animation: toastOut .2s ease 2.8s forwards; } }
 .toast.long { animation: toastIn .5s cubic-bezier(.2, 1.4, .4, 1) both, toastOut .35s ease 5.6s forwards; }
+.carousel.is-video { position: relative; }
+.video-tag { position: absolute; left: 12px; bottom: 12px; padding: 5px 10px; border-radius: 99px; font-size: .74rem; font-weight: 600; color: #fff; background: rgb(0 0 0 / .55); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); pointer-events: none; }

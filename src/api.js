@@ -9,7 +9,7 @@ import * as I from './ideas.js';
 import * as T from './today.js';
 import * as Apps from './apps.js';
 import { createInstagram, normalizeKey, normalizeUsername, IgError, fromImgId } from './instagram.js';
-import { parseHandle, PLATFORM_NAMES } from './platforms.js';
+import { parseHandle, platformName, PLATFORM_NAMES } from './platforms.js';
 
 const DAY = 86400_000;
 const SESSION_DAYS = 90;
@@ -1220,7 +1220,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     const out = [];
     const h = parseHandle(raw);
     if (h?.unsupported) return { candidates: [], unsupported: h.unsupported };
-    if (h?.key) out.push({ key: h.key, platform: h.platform, platformName: PLATFORM_NAMES[h.platform], label: h.platform === 'rss' ? h.id.replace(/^https?:\/\//, '') : h.id });
+    if (h?.key) out.push({ key: h.key, platform: h.platform, platformName: platformName(h.key), label: h.platform === 'rss' ? h.id.replace(/^https?:\/\//, '') : h.id });
     const igu = normalizeUsername(raw);
     if (igu && ig.enabled && !/^https?:/i.test(raw)) out.push({ key: igu, platform: 'ig', platformName: 'Instagram', label: `@${igu}` });
     return { candidates: out };
