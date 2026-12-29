@@ -105,6 +105,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
   function canSee(uid, p) {
     if (!p) return false;
     if (p.user_id === uid) return true;
+    if (p.archived_at) return false; // archived: only the poster sees it
     if (blockedEither(uid, p.user_id)) return false;
     if (p.album_circle_id) return inCircle(p.album_circle_id, uid);
     if (isFriend(uid, p.user_id)) {
@@ -116,7 +117,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
   /** Comments belong to the circle: the poster and people in the poster's circle. */
   const canComment = (uid, p) => canSee(uid, p) && !p.album_circle_id && (p.user_id === uid || isFriend(uid, p.user_id));
 
-  const VISIBLE_SQL = `(NOT EXISTS (SELECT 1 FROM blocks bl WHERE (bl.blocker_id = $me AND bl.blocked_id = p.user_id) OR (bl.blocker_id = p.user_id AND bl.blocked_id = $me)) AND (
+  const VISIBLE_SQL = `(p.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM blocks bl WHERE (bl.blocker_id = $me AND bl.blocked_id = p.user_id) OR (bl.blocker_id = p.user_id AND bl.blocked_id = $me)) AND (
     (p.album_circle_id IS NULL AND EXISTS (SELECT 1 FROM friendships f WHERE f.user_id = $me AND f.friend_id = p.user_id)
       AND (p.circle_id IS NULL OR EXISTS (SELECT 1 FROM circle_members cm WHERE cm.circle_id = p.circle_id AND cm.user_id = $me)))
     OR (p.album_circle_id IS NULL AND p.circle_id IS NULL AND p.audience = 'followers'
@@ -146,6 +147,12 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       instead: p.instead_text || null,
       fromCircle: p.user_id !== viewerId && isFriend(viewerId, p.user_id),
       canComment: canComment(viewerId, p),
+      kind: p.kind || 'photo',
+      // Tags show once the tagged person says yes; the poster also sees who hasn't answered.
+      tags: q(`SELECT u.username, u.display_name AS displayName, t.status FROM post_tags t JOIN users u ON u.id = t.user_id WHERE t.post_id = ? ${p.user_id === viewerId ? "AND t.status != 'hidden'" : "AND t.status = 'shown'"} ORDER BY u.display_name`).all(p.id)
+        .map((t) => ({ username: t.username, displayName: t.displayName, ...(p.user_id === viewerId ? { pending: t.status === 'pending' } : {}) })),
+      keptByMe: !!q('SELECT 1 FROM keeps WHERE user_id = ? AND post_id = ?').get(viewerId, p.id),
+      canKeep: p.user_id !== viewerId && isFriend(viewerId, p.user_id),
     };
     if (dto.canComment) dto.hasComments = !!q('SELECT 1 FROM comments c WHERE c.post_id = ? AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = ? AND b.blocked_id = c.user_id) OR (b.blocker_id = c.user_id AND b.blocked_id = ?))').get(p.id, viewerId, viewerId);
     if (p.album_circle_id) dto.album = q('SELECT album_title FROM circles WHERE id = ?').get(p.album_circle_id)?.album_title;
@@ -154,6 +161,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       dto.likers = q('SELECT u.username, u.display_name AS displayName FROM likes l JOIN users u ON u.id = l.user_id WHERE l.post_id = ? ORDER BY l.created_at').all(p.id);
       if (p.circle_id) dto.circle = q('SELECT name FROM circles WHERE id = ?').get(p.circle_id)?.name;
       dto.audience = p.circle_id ? 'group' : p.audience;
+      dto.archived = !!p.archived_at;
     }
     return dto;
   }
@@ -961,6 +969,9 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     const { settings, pending } = settingsOf(u);
     const n = now();
     return {
+      downUntil: isDown(u) ? new Date(u.down_until).toISOString() : null,
+      lettersWaiting: q('SELECT COUNT(*) AS n FROM letters WHERE to_id = ? AND deliver_at <= ? AND opened_at IS NULL').get(u.id, ms()).n,
+      tagsWaiting: q("SELECT COUNT(*) AS n FROM post_tags t JOIN posts p ON p.id = t.post_id WHERE t.user_id = ? AND t.status = 'pending' AND p.archived_at IS NULL").get(u.id).n,
       user: { ...userDTO(u, u.id), tz: u.tz, isAdmin: !!u.is_admin },
       settings, pending,
       today: { views: viewsToday(u), limit: settings.dailyLimit, appSec: presence(u, 'app'), outsideSec: presence(u, 'outside') },
@@ -1017,7 +1028,7 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
   });
 
   // Feed & views
-  route('GET', '/api/feed', ({ u }) => feed(u));
+  route('GET', '/api/feed', ({ u }) => (isDown(u) ? { state: 'down', downUntil: new Date(u.down_until).toISOString(), items: [] } : feed(u)));
   route('POST', '/api/feed/done', ({ u }) => ({ summary: endSession(u), nextDelivery: RD.nextDelivery(now(), u.tz, settingsOf(u).settings.deliveries)?.toISOString() }));
 
   route('POST', '/api/views', async ({ req, u }) => {
@@ -1071,7 +1082,10 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
 
   route('POST', '/api/posts', async ({ req, u }) => {
     const b = await json(req);
+    if (isDown(u)) throw new HttpError(423, 'Your phone is down. Finite opens again when the timer ends.');
+    const kind = b.kind === 'ask' ? 'ask' : 'photo';
     const caption = str(b.caption, 280, 'Caption');
+    if (kind === 'ask' && caption.trim().length < 3) throw bad('Write the question you want to ask your circle.');
     const location = str(b.location, 80, 'Location');
     let circleId = null, albumCircleId = null, insteadDone = null;
     if (b.insteadDoneId) {
@@ -1098,12 +1112,16 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       }
     }
     // Who sees it: everyone who follows you plus your circle (default), or just your circle.
-    const audience = circleId || albumCircleId || b.audience === 'circle' ? 'circle' : 'followers';
+    // Questions are for your circle only: they're answered in comments, which only your circle has.
+    const audience = kind === 'ask' || circleId || albumCircleId || b.audience === 'circle' ? 'circle' : 'followers';
+    const tagIds = [...new Set((Array.isArray(b.tags) ? b.tags : []).map(Number))].slice(0, 10);
+    for (const t of tagIds) if (t === u.id || !isFriend(u.id, t)) throw bad('You can only tag people in your circle.');
     const id = tx(db, () => {
-      const r = q('INSERT INTO posts (user_id, caption, location, circle_id, album_circle_id, local_day, created_at, instead_text, audience) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(u.id, caption, location, circleId, albumCircleId, today(u), ms(), insteadDone ? insteadDone.text : null, audience);
+      const r = q('INSERT INTO posts (user_id, caption, location, circle_id, album_circle_id, local_day, created_at, instead_text, audience, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(u.id, caption, location, circleId, albumCircleId, today(u), ms(), insteadDone ? insteadDone.text : null, audience, kind);
       const pid = Number(r.lastInsertRowid);
-      attachPhotos(u, pid, b.photos);
+      if (kind === 'ask' && !(b.photos || []).length) { /* a question can be words only */ } else attachPhotos(u, pid, b.photos);
+      for (const t of tagIds) q("INSERT INTO post_tags (post_id, user_id, status, created_at) VALUES (?, ?, 'pending', ?)").run(pid, t, ms());
       if (insteadDone) q('UPDATE instead_done SET post_id = ? WHERE id = ?').run(pid, insteadDone.id);
       return pid;
     });
@@ -1144,6 +1162,131 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     return { ok: true };
   });
 
+  // ---------- after posting: edit the caption and alt text, archive ----------
+  const ownPost = (u, id) => { const p = q('SELECT * FROM posts WHERE id = ? AND user_id = ?').get(Number(id), u.id); if (!p) throw new HttpError(404, 'Not found.'); return p; };
+  route('PATCH', '/api/posts/:id', async ({ req, u, params }) => {
+    const p = ownPost(u, params.id);
+    const b = await json(req);
+    if (b.caption != null) {
+      const c = str(b.caption, 280, 'Caption');
+      if (p.kind === 'ask' && c.trim().length < 3) throw bad('A question needs a few words.');
+      q('UPDATE posts SET caption = ? WHERE id = ?').run(c, p.id);
+    }
+    for (const a of Array.isArray(b.alts) ? b.alts : []) q('UPDATE photos SET alt = ? WHERE id = ? AND post_id = ?').run(str(a.alt, 300, 'Alt text'), String(a.photoId || ''), p.id);
+    return postDTO(q('SELECT * FROM posts WHERE id = ?').get(p.id), u.id);
+  });
+  route('POST', '/api/posts/:id/archive', async ({ req, u, params }) => {
+    const p = ownPost(u, params.id);
+    const b = await json(req);
+    q('UPDATE posts SET archived_at = ? WHERE id = ?').run(b.archived === false ? null : ms(), p.id);
+    return { archived: b.archived !== false };
+  });
+  route('GET', '/api/me/archive', ({ u }) => ({
+    posts: q('SELECT * FROM posts WHERE user_id = ? AND archived_at IS NOT NULL ORDER BY archived_at DESC LIMIT 300').all(u.id).map((p) => gridItem(p, u.id, true)),
+  }));
+
+  // ---------- tags: people from your circle, shown only after they say yes ----------
+  route('GET', '/api/me/tags', ({ u }) => ({
+    pending: q(`SELECT p.* FROM post_tags t JOIN posts p ON p.id = t.post_id WHERE t.user_id = ? AND t.status = 'pending' AND p.archived_at IS NULL ORDER BY t.created_at DESC`).all(u.id)
+      .filter((p) => canSee(u.id, p)).map((p) => postDTO(p, u.id)),
+  }));
+  route('POST', '/api/tags/:postId', async ({ req, u, params }) => {
+    const b = await json(req);
+    const r = q('UPDATE post_tags SET status = ? WHERE post_id = ? AND user_id = ?').run(b.show ? 'shown' : 'hidden', Number(params.postId), u.id);
+    if (!r.changes) throw new HttpError(404, 'Not found.');
+    return { ok: true };
+  });
+
+  // ---------- Keep: save a post from your circle, privately ----------
+  route('POST', '/api/keeps/:postId', ({ u, params }) => {
+    const p = q('SELECT * FROM posts WHERE id = ?').get(Number(params.postId));
+    if (!p || !canSee(u.id, p) || p.user_id === u.id || !isFriend(u.id, p.user_id)) throw new HttpError(404, 'You can keep posts from your circle.');
+    q('INSERT OR IGNORE INTO keeps (user_id, post_id, created_at) VALUES (?, ?, ?)').run(u.id, p.id, ms());
+    return { kept: true };
+  });
+  route('DELETE', '/api/keeps/:postId', ({ u, params }) => { q('DELETE FROM keeps WHERE user_id = ? AND post_id = ?').run(u.id, Number(params.postId)); return { kept: false }; });
+  route('GET', '/api/me/keeps', ({ u }) => ({
+    posts: q('SELECT p.* FROM keeps k JOIN posts p ON p.id = k.post_id WHERE k.user_id = ? ORDER BY k.created_at DESC LIMIT 300').all(u.id)
+      .filter((p) => canSee(u.id, p)).map((p) => gridItem(p, u.id, true)),
+  }));
+
+  // ---------- slow letters: to one person in your circle, delivered the next morning ----------
+  const LETTER_HOUR = 8 * 60;
+  route('POST', '/api/letters', async ({ req, u }) => {
+    const b = await json(req);
+    const to = userById(Number(b.toId));
+    if (!to || !isFriend(u.id, to.id) || blockedEither(u.id, to.id)) throw bad('Letters go to people in your circle.');
+    const text = str(b.text, 2000, 'Letter');
+    if (text.trim().length < 2) throw bad('Write a few words.');
+    if (q('SELECT COUNT(*) AS n FROM letters WHERE from_id = ? AND to_id = ? AND created_at > ?').get(u.id, to.id, ms() - 20 * 3600_000).n >= 1) {
+      throw new HttpError(429, `You’ve written to ${to.display_name} today. Letters are slow on purpose; write again tomorrow.`);
+    }
+    const deliverAt = R.zoned(R.addDays(R.today(now(), to.tz), 1), LETTER_HOUR, to.tz).getTime();
+    q('INSERT INTO letters (from_id, to_id, text, created_at, deliver_at) VALUES (?, ?, ?, ?, ?)').run(u.id, to.id, text, ms(), deliverAt);
+    return { deliversAt: new Date(deliverAt).toISOString() };
+  });
+  route('GET', '/api/letters', ({ u }) => {
+    const t = ms();
+    const dto = (l, other) => ({ id: l.id, text: l.text, at: l.created_at, deliversAt: l.deliver_at, delivered: l.deliver_at <= t, user: userDTO(userById(other), u.id) });
+    return {
+      inbox: q('SELECT * FROM letters WHERE to_id = ? AND deliver_at <= ? ORDER BY deliver_at DESC LIMIT 200').all(u.id, t)
+        .filter((l) => !blockedEither(u.id, l.from_id)).map((l) => ({ ...dto(l, l.from_id), unopened: !l.opened_at })),
+      // What you sent: when it arrives, never whether it was read.
+      sent: q('SELECT * FROM letters WHERE from_id = ? ORDER BY created_at DESC LIMIT 100').all(u.id).map((l) => dto(l, l.to_id)),
+    };
+  });
+  route('POST', '/api/letters/:id/open', ({ u, params }) => {
+    q('UPDATE letters SET opened_at = COALESCE(opened_at, ?) WHERE id = ? AND to_id = ? AND deliver_at <= ?').run(ms(), Number(params.id), u.id, ms());
+    return { ok: true };
+  });
+
+  // ---------- phone down: Finite closes itself for a while ----------
+  function isDown(u) { return u.down_until && u.down_until > ms(); }
+  route('POST', '/api/me/phonedown', async ({ req, u }) => {
+    const b = await json(req);
+    const minutes = Math.round(Number(b.minutes));
+    if (!(minutes >= 15 && minutes <= 240)) throw bad('Pick between 15 minutes and 4 hours.');
+    q('UPDATE users SET down_until = ?, down_started = ? WHERE id = ?').run(ms() + minutes * 60_000, ms(), u.id);
+    return { until: new Date(ms() + minutes * 60_000).toISOString() };
+  });
+  route('POST', '/api/me/phonedown/end', ({ u }) => {
+    const started = u.down_started;
+    q('UPDATE users SET down_until = NULL WHERE id = ?').run(u.id);
+    // What you did while it was down, from the Instead list.
+    const did = started ? q('SELECT text, kind, minutes FROM instead_done WHERE user_id = ? AND created_at >= ? ORDER BY created_at').all(u.id, started) : [];
+    return { minutes: started ? Math.max(0, Math.round((ms() - started) / 60_000)) : 0, did };
+  });
+
+  // ---------- a year in photos: one you pick for each month ----------
+  route('GET', '/api/users/:username/year', ({ u, params, url }) => {
+    const t = q('SELECT * FROM users WHERE username = ?').get(decodeURIComponent(params.username));
+    if (!t || blockedEither(u.id, t.id)) throw new HttpError(404, 'Not found.');
+    const self = t.id === u.id;
+    if (!self && !(t.year_public && isFriend(u.id, t.id))) throw new HttpError(404, 'Not shared.');
+    const year = Number(url.searchParams.get('y')) || Number(R.today(now(), u.tz).slice(0, 4));
+    const picks = q('SELECT y.month, p.* FROM year_picks y JOIN posts p ON p.id = y.post_id WHERE y.user_id = ? AND y.year = ? ORDER BY y.month').all(t.id, year)
+      .filter((p) => canSee(u.id, p));
+    return { year, isSelf: self, shared: !!t.year_public, months: picks.map((p) => ({ month: p.month, ...gridItem(p, u.id, true) })) };
+  });
+  route('PUT', '/api/me/year', async ({ req, u }) => {
+    const b = await json(req);
+    const year = Number(b.year), month = Number(b.month);
+    if (b.shared != null) q('UPDATE users SET year_public = ? WHERE id = ?').run(b.shared ? 1 : 0, u.id);
+    if (!month) return { ok: true };
+    if (!(year >= 2004 && year <= 2100 && month >= 1 && month <= 12)) throw bad('Pick a month.');
+    if (!b.postId) { q('DELETE FROM year_picks WHERE user_id = ? AND year = ? AND month = ?').run(u.id, year, month); return { ok: true }; }
+    const p = q('SELECT * FROM posts WHERE id = ? AND user_id = ?').get(Number(b.postId), u.id);
+    if (!p) throw bad('Pick one of your own posts.');
+    q('INSERT OR REPLACE INTO year_picks (user_id, year, month, post_id) VALUES (?, ?, ?, ?)').run(u.id, year, month, p.id);
+    return { ok: true };
+  });
+  route('GET', '/api/me/posts-by-month', ({ u, url }) => {
+    const year = Number(url.searchParams.get('y')), month = Number(url.searchParams.get('m'));
+    const from = R.zoned(`${year}-${String(month).padStart(2, '0')}-01`, 0, u.tz).getTime();
+    const to = R.zoned(month === 12 ? `${year + 1}-01-01` : `${year}-${String(month + 1).padStart(2, '0')}-01`, 0, u.tz).getTime();
+    return { posts: q('SELECT * FROM posts WHERE user_id = ? AND COALESCE(taken_at, created_at) >= ? AND COALESCE(taken_at, created_at) < ? AND album_circle_id IS NULL ORDER BY COALESCE(taken_at, created_at)').all(u.id, from, to).map((p) => gridItem(p, u.id, true)) };
+  });
+
   route('POST', '/api/posts/:id/like', async ({ req, u, params }) => {
     const b = await json(req);
     const p = q('SELECT * FROM posts WHERE id = ?').get(Number(params.id));
@@ -1154,6 +1297,15 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
   });
 
   // People
+  function gridItem(p, viewerId, seen) {
+    const cover = q('SELECT id FROM photos WHERE post_id = ? ORDER BY idx LIMIT 1').get(p.id);
+    return {
+      id: p.id, cover: cover ? `/photos/${cover.id}` : null, count: q('SELECT COUNT(*) AS n FROM photos WHERE post_id = ?').get(p.id).n,
+      date: p.taken_at ?? p.created_at, imported: !!p.imported, kind: p.kind || 'photo', caption: p.kind === 'ask' ? p.caption : undefined,
+      seen: seen || !!q('SELECT 1 FROM views WHERE user_id = ? AND post_id = ?').get(viewerId, p.id),
+    };
+  }
+
   route('GET', '/api/users/:username', ({ u, params }) => {
     const t = q('SELECT * FROM users WHERE username = ?').get(decodeURIComponent(params.username));
     if (!t || blockedEither(u.id, t.id)) throw new HttpError(404, 'Not found.');
@@ -1163,11 +1315,11 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
     // Your circle: everything, any time. People you follow: their posts for followers, once delivered.
     let posts = [];
     if (rel === 'self' || rel === 'circle') {
-      posts = q(`SELECT p.* FROM posts p WHERE p.user_id = $owner AND p.album_circle_id IS NULL
+      posts = q(`SELECT p.* FROM posts p WHERE p.user_id = $owner AND p.album_circle_id IS NULL AND p.archived_at IS NULL
         AND ($owner = $me OR p.circle_id IS NULL OR EXISTS (SELECT 1 FROM circle_members cm WHERE cm.circle_id = p.circle_id AND cm.user_id = $me))
         ORDER BY COALESCE(p.taken_at, p.created_at) DESC LIMIT 600`).all({ owner: t.id, me: u.id });
     } else if (rel === 'following') {
-      posts = q(`SELECT p.* FROM posts p WHERE p.user_id = ? AND p.album_circle_id IS NULL AND p.circle_id IS NULL AND p.audience = 'followers'
+      posts = q(`SELECT p.* FROM posts p WHERE p.user_id = ? AND p.album_circle_id IS NULL AND p.circle_id IS NULL AND p.audience = 'followers' AND p.archived_at IS NULL
         AND p.imported = 0 AND p.created_at < ? ORDER BY p.created_at DESC LIMIT 1`).all(t.id, ld); // outside your circle: just their latest post
     }
     return {
@@ -1175,14 +1327,11 @@ export function createApp({ dataDir, now = () => new Date(), allowPrivateFetch =
       followsYou: followsActive(t.id, u.id),
       friendsSince: rel === 'circle' ? q('SELECT created_at FROM friendships WHERE user_id = ? AND friend_id = ?').get(u.id, t.id)?.created_at : null,
       followMode: t.follow_mode,
-      posts: posts.map((p) => {
-        const cover = q('SELECT id FROM photos WHERE post_id = ? ORDER BY idx LIMIT 1').get(p.id);
-        return {
-          id: p.id, cover: cover ? `/photos/${cover.id}` : null, count: q('SELECT COUNT(*) AS n FROM photos WHERE post_id = ?').get(p.id).n,
-          date: p.taken_at ?? p.created_at, imported: !!p.imported,
-          seen: rel === 'self' || !!q('SELECT 1 FROM views WHERE user_id = ? AND post_id = ?').get(u.id, p.id),
-        };
-      }),
+      posts: posts.map((p) => gridItem(p, u.id, rel === 'self')),
+      // Posts they're tagged in and said yes to, that you can see. Circle and self only, like the full grid.
+      tagged: rel === 'self' || rel === 'circle' ? q("SELECT p.* FROM post_tags t JOIN posts p ON p.id = t.post_id WHERE t.user_id = ? AND t.status = 'shown' ORDER BY p.created_at DESC LIMIT 60").all(t.id)
+        .filter((p) => canSee(u.id, p)).map((p) => gridItem(p, u.id, true)) : [],
+      hasYear: rel === 'self' || (rel === 'circle' && !!t.year_public),
     };
   });
 

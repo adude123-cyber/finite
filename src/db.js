@@ -349,6 +349,43 @@ export function open(dataDir) {
   }
   if (!cols('invites').includes('confirm')) db.exec('ALTER TABLE invites ADD COLUMN confirm INTEGER NOT NULL DEFAULT 1');
   if (!cols('instead_done').includes('post_id')) db.exec('ALTER TABLE instead_done ADD COLUMN post_id INTEGER REFERENCES posts(id) ON DELETE SET NULL');
+  // Finite 2.1: archive, question posts, tags, keeps, letters, phone down, a year in photos.
+  if (!cols('posts').includes('archived_at')) db.exec('ALTER TABLE posts ADD COLUMN archived_at INTEGER');
+  if (!cols('posts').includes('kind')) db.exec("ALTER TABLE posts ADD COLUMN kind TEXT NOT NULL DEFAULT 'photo'");
+  if (!cols('users').includes('down_until')) db.exec('ALTER TABLE users ADD COLUMN down_until INTEGER');
+  if (!cols('users').includes('down_started')) db.exec('ALTER TABLE users ADD COLUMN down_started INTEGER');
+  if (!cols('users').includes('year_public')) db.exec('ALTER TABLE users ADD COLUMN year_public INTEGER NOT NULL DEFAULT 1');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS post_tags (
+      post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      status TEXT NOT NULL DEFAULT 'pending',   -- pending | shown | hidden (only the tagged person decides)
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (post_id, user_id)
+    );
+    CREATE TABLE IF NOT EXISTS keeps (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, post_id)
+    );
+    CREATE TABLE IF NOT EXISTS letters (
+      id INTEGER PRIMARY KEY,
+      from_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      to_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      text TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      deliver_at INTEGER NOT NULL,   -- the next morning, the recipient's time
+      opened_at INTEGER              -- only the recipient sees this; never sent back as a read receipt
+    );
+    CREATE INDEX IF NOT EXISTS letters_to ON letters (to_id, deliver_at);
+    CREATE TABLE IF NOT EXISTS year_picks (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      year INTEGER NOT NULL, month INTEGER NOT NULL,
+      post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+      PRIMARY KEY (user_id, year, month)
+    );
+  `);
   // One calendar link became up to three.
   db.exec(`INSERT OR IGNORE INTO today_calendars (user_id, idx, url) SELECT user_id, 0, ics_url FROM today_prefs WHERE ics_url IS NOT NULL;
            UPDATE today_prefs SET ics_url = NULL WHERE ics_url IS NOT NULL;`);
