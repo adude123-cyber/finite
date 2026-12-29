@@ -153,7 +153,6 @@ async function render() {
   cleanup = [];
   window.scrollTo(0, 0);
   document.documentElement.classList.remove('scrolled');
-  if (!document.querySelector('.ambience') && state.me) setAmbience(null);
 
   // Invite links and the Android share target arrive as real paths.
   if (location.pathname.startsWith('/i/')) { history.replaceState(null, '', '/#/join/' + location.pathname.split('/')[2]); }
@@ -217,6 +216,7 @@ async function render() {
     view = h('div', { class: 'page' }, h('h1', {}, 'Hmm.'), h('p', { class: 'muted' }, e.message), h('a', { class: 'btn', href: '#/' }, 'Back home'));
   }
   app.replaceChildren(view, state.me && !isPublicRoute() && !view.dataset?.bare ? tabbar() : '');
+  if (state.me && !isPublicRoute() && !document.querySelector('.ambience')) setAmbience(null);
   app.querySelector('h1')?.setAttribute('tabindex', '-1');
 }
 
@@ -532,9 +532,105 @@ function setAmbience(t) {
   if (t?.weather || t?.sun) a = { wx: wxKind(t.weather?.code), phase: dayPhase(t.sun) };
   if (a) localStorage.setItem('finite-ambience', JSON.stringify({ ...a, at: Date.now() }));
   else { try { const c = JSON.parse(localStorage.getItem('finite-ambience') || 'null'); if (c && Date.now() - c.at < 3 * 3600_000) a = c; } catch { /* none */ } }
+  const preview = localStorage.getItem('finite-wx-preview'); // Settings → Look lets you try each one
+  if (preview) a = { wx: preview === 'night' ? 'clear' : preview, phase: preview === 'night' ? 'night' : a?.phase === 'night' ? 'day' : a?.phase || 'day' };
   el.dataset.wx = a?.wx || ''; el.dataset.phase = a?.phase || '';
-  if (!document.querySelector('.ambience')) document.body.prepend(h('div', { class: 'ambience', 'aria-hidden': 'true' }));
+  let box = document.querySelector('.ambience');
+  if (!box) { box = h('div', { class: 'ambience', 'aria-hidden': 'true' }); document.body.prepend(box); }
+  weatherAnim.start(box, a?.wx, a?.phase);
 }
+
+/** Gentle weather at the top of the screen: rain, snow, clouds, sun, stars, fog. Faint, slow, and it ends where the posts begin. */
+const weatherAnim = (() => {
+  let raf = 0, canvas = null, key = '', parts = [], flash = 0, last = 0;
+  const off = () => localStorage.getItem('finite-wx-anim') === 'off' || matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const dark = () => matchMedia('(prefers-color-scheme: dark)').matches;
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  function seed(kind, phase, W, H) {
+    const n = (k) => Math.round(k * Math.max(0.6, W / 420));
+    if (kind === 'rain' || kind === 'storm') return Array.from({ length: n(kind === 'storm' ? 85 : 60) }, () => ({ x: rnd(0, W), y: rnd(-H, H), l: rnd(10, 22), v: rnd(380, 560), o: rnd(.18, .4) }));
+    if (kind === 'snow') return Array.from({ length: n(55) }, () => ({ x: rnd(0, W), y: rnd(-H, H), r: rnd(1.2, 3.2), v: rnd(14, 34), s: rnd(0, 6.28), w: rnd(.4, 1.2), o: rnd(.45, .9) }));
+    if (kind === 'cloud' || kind === 'fog') return Array.from({ length: kind === 'fog' ? 5 : 4 }, (_, i) => ({ x: rnd(-W * .3, W), y: kind === 'fog' ? 30 + i * 46 : rnd(10, H * .5), r: kind === 'fog' ? rnd(W * .5, W * .9) : rnd(70, 130), v: rnd(4, 10) * (i % 2 ? 1 : .7), o: kind === 'fog' ? rnd(.08, .14) : rnd(.18, .3) }));
+    if (kind === 'clear' && phase === 'night') return Array.from({ length: n(40) }, () => ({ x: rnd(0, W), y: rnd(0, H * .75), r: rnd(.6, 1.6), s: rnd(0, 6.28), f: rnd(.6, 1.6) }));
+    return [];
+  }
+  function frame(t) {
+    raf = requestAnimationFrame(frame);
+    const dt = Math.min(.05, (t - (last || t)) / 1000); last = t;
+    const cx = canvas.getContext('2d');
+    const W = canvas.clientWidth, H = canvas.clientHeight, dpr = devicePixelRatio || 1;
+    if (canvas.width !== Math.round(W * dpr)) { canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); parts = seed(...key.split('|'), W, H); }
+    cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    cx.clearRect(0, 0, W, H);
+    const [kind, phase] = key.split('|');
+    const ink = dark() ? '255,255,255' : '40,60,90';
+    if (kind === 'rain' || kind === 'storm') {
+      cx.lineCap = 'round'; cx.lineWidth = 1.2;
+      for (const p of parts) {
+        p.y += p.v * dt; p.x -= p.v * .18 * dt;
+        if (p.y > H) { p.y = rnd(-40, -10); p.x = rnd(0, W + 60); }
+        cx.strokeStyle = `rgba(${dark() ? '180,205,240' : '70,110,160'},${p.o})`;
+        cx.beginPath(); cx.moveTo(p.x, p.y); cx.lineTo(p.x + p.l * .18, p.y - p.l); cx.stroke();
+      }
+      if (kind === 'storm') {
+        if (flash <= 0 && Math.random() < dt / 11) flash = 1;
+        if (flash > 0) { cx.fillStyle = `rgba(255,255,255,${flash * (dark() ? .12 : .35)})`; cx.fillRect(0, 0, W, H); flash -= dt * 2.2; }
+      }
+    } else if (kind === 'snow') {
+      for (const p of parts) {
+        p.y += p.v * dt; p.s += dt * p.w; p.x += Math.sin(p.s) * 12 * dt;
+        if (p.y > H) { p.y = -6; p.x = rnd(0, W); }
+        cx.fillStyle = dark() ? `rgba(255,255,255,${p.o})` : `rgba(150,170,200,${p.o})`;
+        cx.beginPath(); cx.arc(p.x, p.y, p.r, 0, 6.283); cx.fill();
+      }
+    } else if (kind === 'cloud' || kind === 'fog') {
+      for (const p of parts) {
+        p.x += p.v * dt; if (p.x - p.r > W) p.x = -p.r * 1.2;
+        const g = cx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r);
+        const c = dark() ? '200,205,215' : '160,170,185';
+        g.addColorStop(0, `rgba(${c},${p.o})`); g.addColorStop(1, `rgba(${c},0)`);
+        cx.fillStyle = g;
+        if (kind === 'fog') { cx.save(); cx.translate(p.x, p.y); cx.scale(1, .22); cx.translate(-p.x, -p.y); cx.beginPath(); cx.arc(p.x, p.y, p.r, 0, 6.283); cx.fill(); cx.restore(); }
+        else { for (const [dx, dy, k] of [[0, 0, 1], [-p.r * .55, p.r * .12, .7], [p.r * .55, p.r * .15, .75]]) { cx.beginPath(); cx.arc(p.x + dx, p.y + dy, p.r * k, 0, 6.283); cx.fill(); } }
+      }
+    } else if (kind === 'clear' && phase === 'night') {
+      for (const p of parts) {
+        p.s += dt * p.f;
+        cx.fillStyle = `rgba(${dark() ? '255,255,255' : '70,80,150'},${.35 + .5 * (0.5 + 0.5 * Math.sin(p.s))})`;
+        cx.beginPath(); cx.arc(p.x, p.y, p.r, 0, 6.283); cx.fill();
+      }
+    } else if (kind === 'clear') {
+      const sx = W * .82, sy = 18, golden = phase === 'golden';
+      const warm = golden ? '255,150,80' : '255,200,90';
+      const g = cx.createRadialGradient(sx, sy, 0, sx, sy, 190);
+      g.addColorStop(0, `rgba(${warm},.42)`); g.addColorStop(1, `rgba(${warm},0)`);
+      cx.fillStyle = g; cx.fillRect(0, 0, W, H);
+      cx.save(); cx.translate(sx, sy); cx.rotate(t / 60000);
+      for (let i = 0; i < 12; i++) {
+        cx.rotate(Math.PI / 6);
+        const rg = cx.createLinearGradient(0, 0, 0, 230);
+        rg.addColorStop(0, `rgba(${warm},.16)`); rg.addColorStop(1, `rgba(${warm},0)`);
+        cx.fillStyle = rg; cx.beginPath(); cx.moveTo(-6, 0); cx.lineTo(6, 0); cx.lineTo(26, 230); cx.lineTo(-26, 230); cx.fill();
+      }
+      cx.restore();
+    }
+    void ink;
+  }
+  function stop() { cancelAnimationFrame(raf); raf = 0; last = 0; }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); else if (canvas && key && !off()) raf = requestAnimationFrame(frame); });
+  return {
+    start(box, kind, phase) {
+      const k = `${kind || ''}|${phase || ''}`;
+      if (!kind || off()) { stop(); canvas?.remove(); canvas = null; key = ''; return; }
+      if (k === key && canvas?.isConnected && raf) return;
+      stop(); key = k;
+      if (!canvas || !canvas.isConnected) { canvas = h('canvas', { class: 'wx-canvas' }); box.append(canvas); }
+      canvas.width = 0; // reseed on the first frame
+      raf = requestAnimationFrame(frame);
+    },
+    restart() { key = ''; setAmbience(null); },
+  };
+})();
 const WX_ICONS = {
   clear: '<circle cx="12" cy="12" r="4.2"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/>',
   night: '<path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/>',
@@ -694,17 +790,6 @@ async function HomePage() {
     h('figure', { class: 'end-quote' }, h('blockquote', {}, quote.q), h('figcaption', { class: 'muted' }, '— ', quote.by, quote.src ? `, ${quote.src}` : '')),
     h('p', { class: 'muted' }, f.testMode ? 'Test mode: deliveries are off, so posts show up right away.' : `When you leave, the next delivery comes at ${f.nextDelivery ? timeFmt(f.nextDelivery) : 'the top of the hour'}. Your circle is always open.`),
     f.testMode ? null : done));
-  const below = h('div', { class: 'page home' });
-  if (ins?.ideas?.[0]) {
-    const i = ins.ideas[0];
-    put(below, h('section', { class: 'card home-card' }, h('div', { class: 'tiny' }, 'Instead of scrolling'),
-      h('p', { class: 'serif home-idea' }, fillAt(i.text, i.at)),
-      i.link ? h('div', { class: 'idea-go' }, out(i.link.url, `${i.link.label} ↗`)) : null,
-      h('div', { class: 'row' },
-        h('button', { class: 'btn', onclick: async (e) => { try { await api('POST', '/api/instead/done', { ideaId: i.id }); e.target.textContent = 'Nice ✓'; e.target.disabled = true; } catch (x) { toast(x.message); } } }, 'I did this'),
-        h('a', { class: 'btn ghost', href: '#/instead' }, 'More ideas & plans'))));
-  }
-  list.append(below);
   return page;
 }
 
@@ -1401,6 +1486,10 @@ async function SettingsPage() {
           'aria-pressed': String((localStorage.getItem('finite-theme') || 'classic') === t),
           onclick: () => { localStorage.setItem('finite-theme', t); applyTheme(t); render(); },
         }, t === 'apple' ? 'Apple' : 'Classic')))),
+      stoggle('Weather effects', localStorage.getItem('finite-wx-anim') !== 'off', (on) => { localStorage.setItem('finite-wx-anim', on ? 'on' : 'off'); weatherAnim.restart(); }, 'Your city’s weather, gently, at the top'),
+      h('div', { class: 'srow static' }, h('span', { class: 'slabel' }, 'Try one', h('span', { class: 'shint' }, 'Just to see it; Auto follows the real weather')),
+        h('select', { class: 'wx-try', 'aria-label': 'Preview weather', onchange: (e) => { if (e.target.value) localStorage.setItem('finite-wx-preview', e.target.value); else localStorage.removeItem('finite-wx-preview'); weatherAnim.restart(); } },
+          [['', 'Auto'], ['rain', 'Rain'], ['snow', 'Snow'], ['cloud', 'Clouds'], ['clear', 'Sun'], ['night', 'Stars'], ['fog', 'Fog'], ['storm', 'Storm']].map(([v, l]) => h('option', { value: v, selected: (localStorage.getItem('finite-wx-preview') || '') === v }, l)))),
     ]),
 
     group('About', [

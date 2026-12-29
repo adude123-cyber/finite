@@ -651,18 +651,7 @@ html[data-wx=rain] .ambience, html[data-wx=storm] .ambience { --amb: rgb(110 140
 html[data-wx=snow] .ambience { --amb: rgb(190 210 235 / .2); }
 html[data-phase=golden] .ambience { --amb: rgb(255 160 90 / .2); }
 html[data-phase=night] .ambience { --amb: rgb(80 95 170 / .14); }
-.ambience::after { content: ""; position: absolute; inset: 0; opacity: 0; -webkit-mask-image: linear-gradient(black, transparent); mask-image: linear-gradient(black, transparent); }
-html[data-wx=rain] .ambience::after, html[data-wx=storm] .ambience::after { opacity: .5;
-  background-image: repeating-linear-gradient(103deg, transparent 0 22px, rgb(120 150 185 / .35) 22px 23px, transparent 23px 47px);
-  background-size: 100% 140px; animation: wxRain 1.6s linear infinite; }
-html[data-wx=snow] .ambience::after { opacity: .7;
-  background-image: radial-gradient(circle, rgb(255 255 255 / .9) 1.2px, transparent 1.6px), radial-gradient(circle, rgb(255 255 255 / .7) 1px, transparent 1.4px);
-  background-size: 60px 60px, 90px 90px; background-position: 0 0, 30px 20px; animation: wxSnow 12s linear infinite; }
-@keyframes wxRain { to { background-position: -30px 140px; } }
-@keyframes wxSnow { to { background-position: 20px 240px, 50px 200px; } }
-@media (prefers-color-scheme: light) { html[data-wx=snow] .ambience::after { filter: invert(.5); opacity: .35; } }
 @media (prefers-reduced-motion: reduce) {
-  .ambience::after { animation: none !important; }
   .end-ring circle { stroke-dasharray: 78 100; transition: none; }
   .delivery-end > :not(.end-ring) { opacity: 1; transform: none; transition: none; }
 }
@@ -775,3 +764,11 @@ details.how[open] > summary { border-bottom: 1px solid var(--line); margin-botto
 .src-link { padding: 6px 16px 0; font-size: .82rem; }
 .src-link a { color: var(--muted); text-decoration: none; }
 .ig-look { margin-top: 6px; }
+
+.wx-canvas { position: absolute; inset: 0; width: 100%; height: 100%; -webkit-mask-image: linear-gradient(black 35%, transparent); mask-image: linear-gradient(black 35%, transparent); }
+.wx-try { width: auto; padding-top: 6px; padding-bottom: 6px; }
+/* Centre every line at the end of a delivery, at any width */
+.delivery-end .tiny { margin: 0 auto 18px; text-indent: .08em; }
+.delivery-end > * { margin-left: auto !important; margin-right: auto !important; }
+/* Let the weather show behind Home's header until you scroll */
+html:not(.scrolled) .home-page .topbar { background: transparent; border-bottom-color: transparent; backdrop-filter: none; -webkit-backdrop-filter: none; }
