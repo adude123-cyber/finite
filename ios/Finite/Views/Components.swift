@@ -145,6 +145,8 @@ struct PostGrid: View {
 
 struct PostRoute: Hashable { let id: Int }
 struct ProfileRoute: Hashable { let username: String }
+/// An account on another platform (Bluesky, Mastodon, Tumblr…), by its Finite key.
+struct OtherRoute: Hashable { let username: String }
 
 /// Shared navigation targets, so any screen can open a post or a person.
 struct FiniteDestinations: ViewModifier {
@@ -152,6 +154,7 @@ struct FiniteDestinations: ViewModifier {
         content
             .navigationDestination(for: PostRoute.self) { PostDetailView(id: $0.id) }
             .navigationDestination(for: ProfileRoute.self) { ProfileView(username: $0.username) }
+            .navigationDestination(for: OtherRoute.self) { OtherProfileView(username: $0.username) }
             .navigationDestination(for: Place.self) { place in
                 switch place {
                 case .instead: InsteadView()

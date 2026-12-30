@@ -62,6 +62,15 @@ final class DecodingTests: XCTestCase {
         XCTAssertEqual(obj["kind"] as? String, "ask")
         XCTAssertEqual((obj["photos"] as? [[String: String]])?.first?["uploadId"], "u1")
     }
+    func testOtherPlatformSearch() throws {
+        let o = try decode(OtherSearch.self, #"{"results":[{"account":{"username":"bsky:nasa.gov","name":"NASA","picture":"/igimg/x","platformName":"Bluesky","handle":"@nasa.gov","bio":"Space"},"recent":[{"id":"a1","username":"bsky:nasa.gov","platformName":"Bluesky","photos":[{"url":"/igimg/p"}]}],"following":false}]}"#)
+        XCTAssertEqual(o.results.first?.account.label, "@nasa.gov")
+        XCTAssertEqual(o.results.first?.recent.first?.photos.count, 1)
+        XCTAssertEqual(try decode(OtherSearch.self, #"{"results":[],"unsupported":"TikTok"}"#).unsupported, "TikTok")
+        let p = try decode(OtherProfile.self, #"{"account":{"username":"tumblr:staff"},"following":true,"posts":[]}"#)
+        XCTAssertEqual(p.account.label, "@tumblr:staff")
+        XCTAssertTrue(p.following)
+    }
 }
 
 final class ImagingTests: XCTestCase {

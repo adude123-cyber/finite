@@ -128,7 +128,29 @@ struct OtherPost: Decodable, Hashable {
         var picture: String?
         var platformName: String?
         var handle: String?
+        var bio: String?
+        var label: String { handle ?? "@\(username)" }
+        var asUser: User { User(id: 0, username: username, displayName: name ?? handle ?? username, avatar: picture) }
     }
+}
+
+/// Search results from other platforms: public accounts, read without logging in anywhere.
+struct OtherSearch: Decodable {
+    struct Hit: Decodable, Identifiable {
+        let account: OtherPost.Account
+        var recent: [OtherPost]
+        var following: Bool
+        var id: String { account.username }
+    }
+    var results: [Hit]
+    var unsupported: String?
+    var error: String?
+}
+
+struct OtherProfile: Decodable {
+    let account: OtherPost.Account
+    var following: Bool
+    var posts: [OtherPost]
 }
 
 struct FeedItem: Decodable, Identifiable {

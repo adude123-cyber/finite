@@ -7,6 +7,8 @@ struct SearchView: View {
     @State private var results: [SearchResult] = []
     @State private var searched = false
     @State private var error: String?
+    @State private var other: OtherSearch?
+    @State private var looking = false
 
     var body: some View {
         List {
@@ -28,13 +30,15 @@ struct SearchView: View {
                     }
                 }
                 .listRowBackground(Theme.card)
-                if searched && results.isEmpty && error == nil { Text("Nobody by that name. Try their exact username.").foregroundStyle(Theme.muted).listRowBackground(Color.clear) }
-                if !searched { Text("Search finds only what you type for. No suggestions, no trending, no counts.").font(.footnote).foregroundStyle(Theme.muted).listRowBackground(Color.clear) }
+                if searched && results.isEmpty && error == nil { Text("No one on Finite by that name.").foregroundStyle(Theme.muted).listRowBackground(Color.clear) }
+                if searched { otherSection }
+                if !searched { Text("Find people on Finite, or follow public accounts elsewhere: Instagram, Bluesky, Threads, Mastodon, Pixelfed, Tumblr, YouTube, Pinterest, Vimeo, Letterboxd, Glass, Micro.blog, Nostr, Flickr or any blog with a feed. Paste a link or a handle. No logins needed.\n\nSearch finds only what you type for. No suggestions, no trending, no counts.").font(.footnote).foregroundStyle(Theme.muted).listRowBackground(Color.clear) }
             }
         }
         .scrollContentBackground(.hidden).paperBackground()
         .navigationTitle("Search").navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $q, placement: .navigationBarDrawer(displayMode: .always), prompt: "Name or username")
+        .searchable(text: $q, placement: .navigationBarDrawer(displayMode: .always), prompt: "Name, @handle or a link")
+        .textInputAutocapitalization(.never).autocorrectionDisabled()
         .onSubmit(of: .search) { run() }
         .task(id: q) {
             try? await Task.sleep(for: .milliseconds(400))
@@ -44,11 +48,32 @@ struct SearchView: View {
         .finiteDestinations()
     }
 
+    @ViewBuilder var otherSection: some View {
+        Section {
+            if looking {
+                HStack(spacing: 10) { ProgressView(); Text("Looking on Instagram, Bluesky, Mastodon, Tumblr, YouTube, Pinterest and more…").font(.footnote).foregroundStyle(Theme.muted) }
+                    .listRowBackground(Color.clear)
+            } else if let o = other {
+                if o.results.isEmpty {
+                    Text(o.unsupported.map { "\($0) doesn’t let anyone follow accounts without an account of their own, so Finite can’t show it." }
+                         ?? o.error ?? "Nothing by that name elsewhere. Try their exact handle, like name.bsky.social or @name@server, or paste a link to their profile or blog.")
+                        .font(.footnote).foregroundStyle(Theme.muted).listRowBackground(Color.clear)
+                }
+                ForEach(o.results) { hit in OtherHitRow(hit: hit) }.listRowBackground(Theme.card)
+            }
+        } header: { Text("Other platforms") }
+    }
+
     func run() {
         let text = q.trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty else { return }
         Task {
-            do { results = try await API.shared.search(text); error = nil }
+            looking = true
+            let found = try? await API.shared.searchOther(text)
+            if text == q.trimmingCharacters(in: .whitespaces) { other = found ?? OtherSearch(results: [], error: "Couldn’t search other platforms just now."); looking = false }
+        }
+        Task {
+            do { results = try await API.shared.search(text.hasPrefix("@") ? String(text.dropFirst()) : text); error = nil }
             catch { self.error = error.localizedDescription; if (error as? APIError)?.status == 423 { status = try? await API.shared.searchStatus() } }
             searched = true
         }
@@ -245,4 +270,106 @@ struct PhoneDownLock: View {
     func finish() {
         Task { summary = (try? await API.shared.endPhoneDown()) ?? DownSummary(minutes: 0, did: []); Haptics.success() }
     }
+}
+
+/// One account found on another platform: who, where, a few recent photos, and Follow.
+struct OtherHitRow: View {
+    let hit: OtherSearch.Hit
+    @State private var following: Bool
+    init(hit: OtherSearch.Hit) { self.hit = hit; _following = State(initialValue: hit.following) }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                NavigationLink(value: OtherRoute(username: hit.account.username)) {
+                    HStack(spacing: 12) {
+                        Avatar(user: hit.account.asUser, size: 44)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(hit.account.name ?? hit.account.label).font(.body.weight(.medium)).lineLimit(1)
+                            Text("\(hit.account.label) · \(hit.account.platformName ?? "")").font(.footnote).foregroundStyle(Theme.muted).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }.buttonStyle(.plain)
+                OtherFollowButton(username: hit.account.username, following: $following)
+            }
+            let pics = hit.recent.filter { !$0.photos.isEmpty }.prefix(3)
+            if !pics.isEmpty {
+                HStack(spacing: 4) {
+                    ForEach(Array(pics), id: \.id) { m in
+                        Color.clear.aspectRatio(1, contentMode: .fit)
+                            .overlay { RemoteImage(path: m.photos[0].url) }
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    ForEach(0..<(3 - pics.count), id: \.self) { _ in Color.clear.aspectRatio(1, contentMode: .fit) }
+                }
+            }
+        }.padding(.vertical, 4)
+    }
+}
+
+struct OtherFollowButton: View {
+    @Environment(AppModel.self) private var app
+    let username: String
+    @Binding var following: Bool
+    @State private var busy = false
+    var body: some View {
+        Button(following ? "Following" : "Follow") {
+            busy = true
+            Task {
+                do {
+                    try await API.shared.followOther(username, !following)
+                    if !following { app.show("Following. Their latest post is in your next delivery."); Haptics.tap() }
+                    following.toggle()
+                } catch { app.show(error.localizedDescription) }
+                busy = false
+            }
+        }
+        .disabled(busy)
+        .buttonStyle(following ? AnyButtonStyle(SecondaryButton(full: false, compact: true)) : AnyButtonStyle(PrimaryButton(full: false, compact: true)))
+    }
+}
+
+/// A public account on another platform: who they are, Follow, and just their latest post.
+struct OtherProfileView: View {
+    let username: String
+    @State private var data: OtherProfile?
+    @State private var following = false
+    @State private var error: String?
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if let d = data {
+                    let a = d.account, where_ = a.platformName ?? "Instagram"
+                    HStack(alignment: .top, spacing: 16) {
+                        Avatar(user: a.asUser, size: 76)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(a.name ?? a.label).font(.serif(24))
+                            Text("\(a.label) · on \(where_)").font(.footnote).foregroundStyle(Theme.muted)
+                            if let b = a.bio, !b.isEmpty { Text(b).font(.subheadline).padding(.top, 2) }
+                        }
+                    }
+                    OtherFollowButton(username: a.username, following: $following)
+                    Text("A public \(where_) account. Their newest post comes with your next delivery. You don’t need a \(where_) account for this.")
+                        .font(.footnote).foregroundStyle(Theme.muted)
+                    ForEach(d.posts, id: \.id) { m in OtherPostCard(post: m.withAccount(a)) }
+                    if d.posts.isEmpty { Text("Nothing to show yet. Finite shows photos and words, not videos.").foregroundStyle(Theme.muted).frame(maxWidth: .infinity) }
+                } else if let error {
+                    Text(error).foregroundStyle(Theme.muted).frame(maxWidth: .infinity).padding(.top, 40)
+                } else {
+                    ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
+                }
+            }
+            .padding(16).frame(maxWidth: 620).frame(maxWidth: .infinity)
+        }
+        .paperBackground()
+        .navigationTitle(data?.account.label ?? "").navigationBarTitleDisplayMode(.inline)
+        .task {
+            do { let d = try await API.shared.otherProfile(username); data = d; following = d.following }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+}
+
+extension OtherPost {
+    func withAccount(_ a: Account) -> OtherPost { var p = self; if p.account == nil { p.account = a }; return p }
 }

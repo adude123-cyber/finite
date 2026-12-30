@@ -140,6 +140,19 @@ final class API: @unchecked Sendable {
         try await get("/api/search?q=\(q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")", as: SearchResults.self).results
     }
     func searchStatus() async throws -> SearchStatus { try await get("/api/search/status") }
+    func searchOther(_ q: String) async throws -> OtherSearch { try await get("/api/ig/search?q=\(enc(q))") }
+    func otherProfile(_ username: String) async throws -> OtherProfile {
+        do { return try await get("/api/ig/u/\(enc(username))") }
+        catch {
+            struct Lookup: Decodable { let account: OtherPost.Account; var recent: [OtherPost]; var following: Bool }
+            let l: Lookup = try await get("/api/ig/lookup?username=\(enc(username))")
+            return OtherProfile(account: l.account, following: l.following, posts: l.recent)
+        }
+    }
+    func followOther(_ username: String, _ on: Bool) async throws {
+        if on { try await post("/api/ig/follows", ["username": username]) } else { try await delete("/api/ig/follows/\(enc(username))") }
+    }
+    private func enc(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? s }
     func follow(_ id: Int) async throws -> String { try await send("POST", "/api/follows", body: ["userId": id], as: Relation.self).relation }
     func unfollow(_ id: Int) async throws { try await delete("/api/follows/\(id)") }
     func circleCode() async throws -> CircleCode { try await get("/api/circle/code") }
