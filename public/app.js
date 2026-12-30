@@ -1101,12 +1101,7 @@ async function HomePage() {
   deliveryItems(f, list);
 
   // The end of this delivery.
-  const done = h('button', { class: 'btn primary', onclick: async () => {
-    const r = await api('POST', '/api/feed/done');
-    const sm = r.summary;
-    toast(sm && sm.posts ? `You saw ${sm.posts} post${sm.posts === 1 ? '' : 's'} from ${sm.people} ${sm.people === 1 ? 'person' : 'people'} in ${sm.minutes} min.` : 'See you next delivery.');
-    render();
-  } }, 'I’m done');
+  const done = h('button', { class: 'btn primary', onclick: (e) => closeDelivery(e.currentTarget) }, 'I’m done');
   const quote = QUOTES[Math.floor(Date.now() / 3600_000) % QUOTES.length];
   list.append(h('section', { class: 'delivery-end' },
     endRing(),
@@ -1127,11 +1122,27 @@ function noteOpen() {
   return opens.length;
 }
 
+/** "I'm done": this delivery's posts fade and lift away while the page glides to the top, then the quote rises in. */
+let quoteArrives = false;
+async function closeDelivery(btn) {
+  btn.disabled = true;
+  buzz(12);
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  btn.closest('.feed')?.classList.add('closing');
+  window.scrollTo({ top: 0, behavior: calm ? 'auto' : 'smooth' });
+  const started = Date.now();
+  try { await api('POST', '/api/feed/done'); } catch (e) { toast(e.message); }
+  await new Promise((ok) => setTimeout(ok, Math.max(0, (calm ? 0 : 650) - (Date.now() - started))));
+  quoteArrives = true;
+  render();
+}
+
 /** Shown when this delivery is spent or there's nothing new: a line worth reading, then go live. */
 function quoteBlock(f) {
   const q = QUOTES[Math.floor(Date.now() / 3600_000) % QUOTES.length];
   const next = f.nextDelivery ? timeFmt(f.nextDelivery) : null;
-  const box = h('section', { class: 'gate inline' });
+  const box = h('section', { class: `gate inline${quoteArrives ? ' arrive' : ''}` });
+  quoteArrives = false;
   const sm = f.summary;
   const leave = () => {
     try { window.close(); } catch { /* only works for windows a script opened */ }

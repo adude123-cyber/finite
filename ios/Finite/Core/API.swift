@@ -133,7 +133,11 @@ final class API: @unchecked Sendable {
         if on { try await post("/api/keeps/\(id)") } else { try await delete("/api/keeps/\(id)") }
     }
     func markSeen(_ id: Int) async { try? await post("/api/views", ["postId": id]) }
-    func done() async { try? await post("/api/feed/done") }
+    /// Ends this delivery's session. The summary says what you saw, never more than that.
+    func done() async -> SessionSummary? {
+        struct R: Decodable { var summary: SessionSummary? }
+        return (try? await send("POST", "/api/feed/done", body: [String: String](), as: R.self))?.summary
+    }
     func friends() async throws -> [User] { try await get("/api/friends") }
     func profile(_ username: String) async throws -> Profile { try await get("/api/users/\(username.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? username)") }
     func search(_ q: String) async throws -> [SearchResult] {

@@ -171,6 +171,8 @@ struct FeedItem: Decodable, Identifiable {
     }
 }
 
+struct SessionSummary: Decodable, Equatable { var posts: Int; var people: Int; var minutes: Int }
+
 struct Feed: Decodable {
     /// ok · waiting (this delivery was read; the next comes on the hour) · bedtime · down (phone down)
     var state: String?

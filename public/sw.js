@@ -1,5 +1,5 @@
 // Caches the app shell so Finite opens instantly, and what you've already seen so it reads offline.
-const CACHE = 'finite-shell-v35'; // bump when the app shell changes
+const CACHE = 'finite-shell-v36'; // bump when the app shell changes
 const SHELL = ['/', '/index.html', '/app.js', '/editor.js', '/import.js', '/qr.js', '/style.css', '/theme-apple.css', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {

@@ -38,9 +38,16 @@ final class HomeModel {
         Task { await API.shared.markSeen(id) }
     }
 
+    /// "I'm done": this delivery's posts fade and lift away as the page returns to the top, then the quote rises in.
+    var closing = false
     func done() async {
-        await API.shared.done()
+        let start = Date()
+        withAnimation(.easeOut(duration: 0.5)) { closing = true }
+        _ = await API.shared.done()
+        let left = 0.6 - Date().timeIntervalSince(start)
+        if left > 0 { try? await Task.sleep(for: .seconds(left)) }
         await load()
+        closing = false
     }
 }
 
@@ -84,7 +91,9 @@ struct HomeView: View {
     @ViewBuilder var content: some View {
         if hsize == .regular {
             // iPad: the delivery in a readable column, your day and your circle beside it.
+            ScrollViewReader { proxy in
             ScrollView {
+                Color.clear.frame(height: 0).id("top")
                 // Two columns when there's room (landscape, or the sidebar hidden); one wide column otherwise.
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .top, spacing: 28) {
@@ -105,9 +114,13 @@ struct HomeView: View {
                 .padding(24)
                 .frame(maxWidth: .infinity)
             }
+            .onChange(of: model.closing) { _, on in if on { withAnimation(.easeInOut(duration: 0.55)) { proxy.scrollTo("top", anchor: .top) } } }
+            }
         } else {
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 14) {
+                    Color.clear.frame(height: 0).id("top")
                     CircleRow(friends: model.friends, me: app.me?.user)
                     notices
                     if let t = model.today { TodayCard(today: t, compact: true) }
@@ -117,6 +130,8 @@ struct HomeView: View {
             }
             .background(alignment: .top) {
                 LinearGradient(colors: [Theme.accent.opacity(0.09), .clear], startPoint: .top, endPoint: .bottom).frame(height: 360).ignoresSafeArea()
+            }
+            .onChange(of: model.closing) { _, on in if on { withAnimation(.easeInOut(duration: 0.55)) { proxy.scrollTo("top", anchor: .top) } } }
             }
         }
     }
@@ -143,16 +158,21 @@ struct HomeView: View {
             case "bedtime":
                 EmptyState(title: "Finite is resting.", message: "Back at \(Fmt.time(ISO.date(f.until))). Sleep well. Your circle is still here if you need them.")
             case "waiting":
-                QuoteEnd(next: ISO.date(f.nextDelivery), finished: true)
+                QuoteEnd(next: ISO.date(f.nextDelivery), finished: true, arrive: true)
             default:
                 let items = f.items ?? []
-                if !items.isEmpty {
-                    DeliveryHeader(count: items.filter { ["post", "ig"].contains($0.kind) }.count, at: ISO.date(f.lastDelivery), next: ISO.date(f.nextDelivery), testMode: f.testMode == true)
+                Group {
+                    if !items.isEmpty {
+                        DeliveryHeader(count: items.filter { ["post", "ig"].contains($0.kind) }.count, at: ISO.date(f.lastDelivery), next: ISO.date(f.nextDelivery), testMode: f.testMode == true)
+                    }
+                    ForEach(items) { item in
+                        FeedItemView(item: item).onAppear { model.appeared(item) }
+                    }
+                    QuoteEnd(next: ISO.date(f.nextDelivery), finished: false, onDone: f.testMode == true ? nil : { Task { await model.done() } })
                 }
-                ForEach(items) { item in
-                    FeedItemView(item: item).onAppear { model.appeared(item) }
-                }
-                QuoteEnd(next: ISO.date(f.nextDelivery), finished: false) { Task { await model.done() } }
+                .opacity(model.closing ? 0 : 1)
+                .offset(y: model.closing ? -14 : 0)
+                .allowsHitTesting(!model.closing)
             }
         }
     }
@@ -178,17 +198,26 @@ struct DeliveryHeader: View {
 struct QuoteEnd: View {
     let next: Date?
     let finished: Bool
+    var arrive = false
     var onDone: (() -> Void)? = nil
+    @State private var shown = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         let q = Quotes.forHour()
         VStack(spacing: 16) {
             Text(finished ? "That’s everything." : "You’re all caught up.").font(.caption.weight(.bold)).tracking(1.4).foregroundStyle(Theme.accent).textCase(.uppercase)
+                .modifier(Rise(on: shown || !arrive, delay: 0))
             Text("“\(q.text)”").font(.serif(22)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                .modifier(Rise(on: shown || !arrive, delay: 0.15))
             Text("— \(q.by)\(q.source.map { ", \($0)" } ?? "")").font(.footnote).foregroundStyle(Theme.muted)
-            if let next { Text("Next delivery at \(Fmt.time(next))").font(.subheadline).foregroundStyle(Theme.muted).padding(.top, 4) }
-            if let onDone { Button("I’m done") { Haptics.soft(); onDone() }.buttonStyle(SecondaryButton(full: false)) }
-            NavigationLink(value: Place.instead) { Text("Find something to do") }.buttonStyle(PrimaryButton(full: false))
+                .modifier(Rise(on: shown || !arrive, delay: 0.35))
+            Group {
+                if let next { Text("Next delivery at \(Fmt.time(next))").font(.subheadline).foregroundStyle(Theme.muted).padding(.top, 4) }
+                if let onDone { Button("I’m done") { Haptics.soft(); onDone() }.buttonStyle(SecondaryButton(full: false)) }
+                NavigationLink(value: Place.instead) { Text("Find something to do") }.buttonStyle(PrimaryButton(full: false))
+            }.modifier(Rise(on: shown || !arrive, delay: 0.55))
         }
+        .onAppear { if arrive { if reduceMotion { shown = true } else { withAnimation { shown = true } } } }
         .padding(.vertical, 36).padding(.horizontal, 22)
         .frame(maxWidth: .infinity)
     }
@@ -410,5 +439,15 @@ struct FreeCard: View {
             VStack(alignment: .leading, spacing: 1) { text() }.frame(maxWidth: .infinity, alignment: .leading)
             trailing()
         }.padding(.vertical, 9)
+    }
+}
+
+/// Fades and lifts into place, a beat after the one before.
+struct Rise: ViewModifier {
+    let on: Bool
+    let delay: Double
+    func body(content: Content) -> some View {
+        content.opacity(on ? 1 : 0).offset(y: on ? 0 : 10)
+            .animation(.easeOut(duration: 0.6).delay(delay), value: on)
     }
 }
